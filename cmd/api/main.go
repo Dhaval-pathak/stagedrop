@@ -81,7 +81,9 @@ func main() {
 		Logger:      log,
 	})
 
-	router := httpapi.NewRouter(dbStore, limiter, relayEngine, tracker, log)
+	router := httpapi.NewRouterWithOptions(dbStore, limiter, relayEngine, tracker, log, httpapi.RouterOptions{
+		AdminPassword: cfg.AdminPassword,
+	})
 	listenAddr := cfg.BindHost + ":" + cfg.APIPort
 	srv := &http.Server{
 		Addr:              listenAddr,
@@ -96,6 +98,7 @@ func main() {
 	go func() {
 		log.Info("StageDrop Go API listening",
 			"addr", listenAddr,
+			"admin_configured", cfg.AdminPassword != "",
 			"broker", brokerStats.ActiveBroker,
 			"log_format", cfg.LogFormat,
 		)

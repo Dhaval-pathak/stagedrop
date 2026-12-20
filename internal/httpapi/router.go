@@ -27,19 +27,30 @@ type Metrics struct {
 	ExpirationSweeps     atomic.Int64
 }
 
-// Server bundles HTTP dependencies for the StageDrop Flash-Sale API.
-type Server struct {
-	repo    store.TicketingRepository
-	limiter ratelimit.Limiter
-	engine  *worker.Engine
-	tracker *ops.Tracker
-	burst   *burstRunner
-	logger  *slog.Logger
-	metrics Metrics
+// RouterOptions configures optional HTTP server settings such as the ENV-backed admin password.
+type RouterOptions struct {
+	AdminPassword string
 }
 
-// NewRouter constructs the configured Chi router with CORS, colorful logging, telemetry, and all endpoints.
+// Server bundles HTTP dependencies for the StageDrop Flash-Sale API.
+type Server struct {
+	repo          store.TicketingRepository
+	limiter       ratelimit.Limiter
+	engine        *worker.Engine
+	tracker       *ops.Tracker
+	burst         *burstRunner
+	logger        *slog.Logger
+	metrics       Metrics
+	adminPassword string
+}
+
+// NewRouter constructs the configured Chi router (legacy callers without an explicit admin password).
 func NewRouter(repo store.TicketingRepository, limiter ratelimit.Limiter, engine *worker.Engine, tracker *ops.Tracker, logger *slog.Logger) http.Handler {
+	return NewRouterWithOptions(repo, limiter, engine, tracker, logger, RouterOptions{})
+}
+
+// NewRouterWithOptions constructs the configured Chi router with explicit ENV admin authentication settings.
+func NewRouterWithOptions(repo store.TicketingRepository, limiter ratelimit.Limiter, engine *worker.Engine, tracker *ops.Tracker, logger *slog.Logger, opts RouterOptions) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -48,12 +59,13 @@ func NewRouter(repo store.TicketingRepository, limiter ratelimit.Limiter, engine
 	}
 
 	s := &Server{
-		repo:    repo,
-		limiter: limiter,
-		engine:  engine,
-		tracker: tracker,
-		burst:   newBurstRunner(),
-		logger:  logger,
+		repo:          repo,
+		limiter:       limiter,
+		engine:        engine,
+		tracker:       tracker,
+		burst:         newBurstRunner(),
+		logger:        logger,
+		adminPassword: strings.TrimSpace(opts.AdminPassword),
 	}
 
 	r := chi.NewRouter()
@@ -81,16 +93,25 @@ func NewRouter(repo store.TicketingRepository, limiter ratelimit.Limiter, engine
 		r.Get("/orders", s.handleListOrders)
 		r.Get("/orders/{id}", s.handleGetOrder)
 
-		r.Post("/worker/expire-now", s.handleExpireNow)
-		r.Post("/worker/relay-now", s.handleRelayNow)
 		r.Get("/outbox", s.handleListOutbox)
+		r.Get("/ops/outbox", s.handleListOutbox)
 
-		r.Post("/admin/reset", s.handleAdminReset)
-		r.Patch("/admin/pricing", s.handleUpdatePricing)
-		r.Post("/admin/pricing", s.handleUpdatePricing)
-		r.Post("/admin/burst-test", s.handleStartBurst)
-		r.Get("/admin/burst-test/status", s.handleBurstStatus)
-		r.Post("/admin/burst-test/stop", s.handleStopBurst)
+		r.Post("/admin/login", s.handleAdminLogin)
+		r.Get("/admin/session", s.handleAdminSession)
+		r.Post("/admin/logout", s.handleAdminLogout)
+
+		r.Group(func(admin chi.Router) {
+			admin.Use(s.requireAdmin)
+			admin.Post("/worker/expire-now", s.handleExpireNow)
+			admin.Post("/worker/relay-now", s.handleRelayNow)
+
+			admin.Post("/admin/reset", s.handleAdminReset)
+			admin.Patch("/admin/pricing", s.handleUpdatePricing)
+			admin.Post("/admin/pricing", s.handleUpdatePricing)
+			admin.Post("/admin/burst-test", s.handleStartBurst)
+			admin.Get("/admin/burst-test/status", s.handleBurstStatus)
+			admin.Post("/admin/burst-test/stop", s.handleStopBurst)
+		})
 
 		r.Get("/ops/telemetry", s.handleGetTelemetry)
 		r.Get("/ops/stream", s.handleTelemetryStream)
