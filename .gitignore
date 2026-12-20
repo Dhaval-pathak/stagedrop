@@ -147,3 +147,4 @@ ui/__pycache__/*
 bin/
 *.exe
 
+AGENDS.md

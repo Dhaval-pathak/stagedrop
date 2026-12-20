@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS events (
   poster_gradient VARCHAR(255) NOT NULL DEFAULT 'linear-gradient(135deg,#0ea5e9,#6366f1)',
   image_url TEXT NOT NULL DEFAULT '',
   badge_label VARCHAR(64) NOT NULL DEFAULT 'Featured',
+  seat_layout VARCHAR(32) NOT NULL DEFAULT 'THEATER',
   starts_at TIMESTAMPTZ NOT NULL,
   ends_at TIMESTAMPTZ NOT NULL,
   sale_starts_at TIMESTAMPTZ NOT NULL,
@@ -126,7 +127,7 @@ CREATE INDEX IF NOT EXISTS idx_outbox_events_published ON outbox_events (publish
 CREATE INDEX IF NOT EXISTS idx_outbox_relay ON outbox_events (status, next_retry_at);
 
 CREATE OR REPLACE VIEW event_inventory_view AS
-SELECT e.id AS event_id, e.title, e.category, e.city, e.venue, e.poster_gradient, e.image_url, e.badge_label,
+SELECT e.id AS event_id, e.title, e.category, e.city, e.venue, e.poster_gradient, e.image_url, e.badge_label, e.seat_layout,
        COALESCE(es.id, '') AS showtime_id,
        COALESCE(es.slot_label, '') AS slot_label,
        COALESCE(es.format_label, 'LIVE') AS format_label,

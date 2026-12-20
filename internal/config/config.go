@@ -11,6 +11,7 @@ import (
 
 // Config holds runtime settings for both the HTTP API and background worker.
 type Config struct {
+	AdminPassword     string
 	DatabaseURL       string
 	RedisURL          string
 	BindHost          string
@@ -56,6 +57,7 @@ func Load() Config {
 	}
 
 	return Config{
+		AdminPassword:     strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")),
 		DatabaseURL:       dbURL,
 		RedisURL:          envOr("REDIS_URL", "redis://localhost:6379"),
 		BindHost:          envOr("BIND_HOST", "127.0.0.1"),

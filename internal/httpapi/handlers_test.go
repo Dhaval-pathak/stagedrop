@@ -57,6 +57,7 @@ func (f *fakeRepo) ListEvents(context.Context) ([]domain.EventTier, error) {
 		City:              "Bengaluru",
 		Venue:             "M. Chinnaswamy Arena",
 		ImageURL:          "/assets/events/diljit-luminati.jpg",
+		BadgeLabel:        "Flash Drop",
 		ShowtimeID:        "evt_diljit_blr_st1",
 		SlotLabel:         "05:30 PM",
 		FormatLabel:       "SUNSET",
@@ -418,5 +419,72 @@ func TestHandlers_IdempotencyAndExpiredCheckoutAndRateLimit(t *testing.T) {
 	_ = json.Unmarshal(telRec.Body.Bytes(), &snap)
 	if snap.TotalRequests < 5 || snap.RateLimit429 < 1 {
 		t.Fatalf("expected telemetry to record requests and 429s, got %+v", snap)
+	}
+}
+
+func TestAdminPasswordAuthAndProtectedRoutes(t *testing.T) {
+	repo := newFakeRepo(20)
+	router := NewRouterWithOptions(repo, ratelimit.NewMemoryLimiter(100, time.Minute), nil, nil, nil, RouterOptions{
+		AdminPassword: "secret-stage-pass",
+	})
+
+	// 1. Unauthenticated requests to protected endpoints return 401
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/admin/reset"},
+		{http.MethodPost, "/api/admin/burst-test"},
+		{http.MethodGet, "/api/admin/burst-test/status"},
+		{http.MethodPost, "/api/worker/expire-now"},
+		{http.MethodPost, "/api/worker/relay-now"},
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for %s %s without token, got %d", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// 2. Wrong password rejected with 401
+	badLogin := httptest.NewRequest(http.MethodPost, "/api/admin/login", bytes.NewBufferString(`{"password":"wrong"}`))
+	badRec := httptest.NewRecorder()
+	router.ServeHTTP(badRec, badLogin)
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong password, got %d", badRec.Code)
+	}
+
+	// 3. Valid ENV password returns token & authorizes admin endpoints
+	goodLogin := httptest.NewRequest(http.MethodPost, "/api/admin/login", bytes.NewBufferString(`{"password":"secret-stage-pass"}`))
+	goodRec := httptest.NewRecorder()
+	router.ServeHTTP(goodRec, goodLogin)
+	if goodRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid password, got %d (%s)", goodRec.Code, goodRec.Body.String())
+	}
+	var loginResp struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(goodRec.Body.Bytes(), &loginResp); err != nil || loginResp.Token == "" {
+		t.Fatalf("expected non-empty token, got %s", goodRec.Body.String())
+	}
+
+	sessReq := httptest.NewRequest(http.MethodGet, "/api/admin/session", nil)
+	sessReq.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	sessRec := httptest.NewRecorder()
+	router.ServeHTTP(sessRec, sessReq)
+	var sessResp struct {
+		Authenticated bool `json:"authenticated"`
+	}
+	_ = json.Unmarshal(sessRec.Body.Bytes(), &sessResp)
+	if !sessResp.Authenticated {
+		t.Fatalf("expected session authenticated=true")
+	}
+
+	resetReq := httptest.NewRequest(http.MethodPost, "/api/admin/reset", nil)
+	resetReq.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	resetRec := httptest.NewRecorder()
+	router.ServeHTTP(resetRec, resetReq)
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on authenticated /api/admin/reset, got %d", resetRec.Code)
 	}
 }

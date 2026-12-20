@@ -60,7 +60,7 @@ func (s *Store) PoolStat() *pgxpool.Stat {
 	return s.pool.Stat()
 }
 
-// EnsureSchemaAndSeed guarantees required tables, poster URLs, showtimes, expanded seat grids, and view exist.
+// EnsureSchemaAndSeed guarantees required tables, 50 curated events, showtimes, dual-layout seat grids, and view exist.
 func (s *Store) EnsureSchemaAndSeed(ctx context.Context) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -90,9 +90,10 @@ CREATE TABLE IF NOT EXISTS events (
   category VARCHAR(64) NOT NULL DEFAULT 'Music',
   city VARCHAR(128) NOT NULL DEFAULT 'Bengaluru',
   venue VARCHAR(255),
-  poster_gradient VARCHAR(255) NOT NULL DEFAULT 'linear-gradient(135deg,#0ea5e9,#6366f1)',
+  poster_gradient VARCHAR(255) NOT NULL DEFAULT 'linear-gradient(135deg,#f43f5e,#f59e0b)',
   image_url TEXT NOT NULL DEFAULT '',
   badge_label VARCHAR(64) NOT NULL DEFAULT 'Featured',
+  seat_layout VARCHAR(32) NOT NULL DEFAULT 'THEATER',
   starts_at TIMESTAMPTZ NOT NULL,
   ends_at TIMESTAMPTZ NOT NULL,
   sale_starts_at TIMESTAMPTZ NOT NULL,
@@ -103,9 +104,10 @@ CREATE TABLE IF NOT EXISTS events (
 
 ALTER TABLE events ADD COLUMN IF NOT EXISTS category VARCHAR(64) NOT NULL DEFAULT 'Music';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS city VARCHAR(128) NOT NULL DEFAULT 'Bengaluru';
-ALTER TABLE events ADD COLUMN IF NOT EXISTS poster_gradient VARCHAR(255) NOT NULL DEFAULT 'linear-gradient(135deg,#0ea5e9,#6366f1)';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS poster_gradient VARCHAR(255) NOT NULL DEFAULT 'linear-gradient(135deg,#f43f5e,#f59e0b)';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT '';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS badge_label VARCHAR(64) NOT NULL DEFAULT 'Featured';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS seat_layout VARCHAR(32) NOT NULL DEFAULT 'THEATER';
 
 CREATE TABLE IF NOT EXISTS event_showtimes (
   id VARCHAR(64) PRIMARY KEY,
@@ -220,8 +222,8 @@ ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS max_attempts INT NOT NULL DEF
 ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS last_error TEXT;
 
--- Clean up legacy demo events and pre-showtime un-scoped inventory/seat rows before creating showtime unique indexes.
-DELETE FROM events WHERE id LIKE 'evt_demo%' OR slug LIKE 'demo%' OR LOWER(title) LIKE '%demo%';
+-- Clean up legacy placeholder events and pre-showtime un-scoped rows before creating showtime unique indexes.
+DELETE FROM events WHERE id LIKE 'evt_demo%' OR slug LIKE 'demo%' OR LOWER(title) LIKE '%demo%' OR LOWER(city) = 'mumbai';
 DELETE FROM event_seats WHERE showtime_id = '';
 DELETE FROM ticket_inventory WHERE showtime_id = '';
 
@@ -236,7 +238,7 @@ CREATE INDEX IF NOT EXISTS idx_outbox_relay ON outbox_events (status, next_retry
 
 DROP VIEW IF EXISTS event_inventory_view;
 CREATE VIEW event_inventory_view AS
-SELECT e.id AS event_id, e.title, e.category, e.city, e.venue, e.poster_gradient, e.image_url, e.badge_label,
+SELECT e.id AS event_id, e.title, e.category, e.city, e.venue, e.poster_gradient, e.image_url, e.badge_label, e.seat_layout,
        COALESCE(es.id, '') AS showtime_id,
        COALESCE(es.slot_label, '') AS slot_label,
        COALESCE(es.format_label, 'LIVE') AS format_label,
@@ -263,148 +265,35 @@ ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email;
 		return fmt.Errorf("seed users: %w", err)
 	}
 
-	type seedShowtime struct {
-		suffix string
-		slot   string
-		format string
-		hour   int
-		min    int
-	}
-	type seedTier struct {
-		suffix       string
-		tier         string
-		basePrice    float64
-		maxPrice     float64
-		seatsPerRow  int
-		rows         []string // ordered top-to-bottom visually; row A sits nearest stage
-		bestMin      int
-		bestMax      int
-		accessibleAt string // row label whose aisle seats 1..2 are accessible
-	}
-	type seedEvent struct {
-		id, slug, title, desc, category, city, venue, gradient, imageURL, badge string
-		daysOut                                                                 int
-		showtimes                                                               []seedShowtime
-		tiers                                                                   []seedTier
-	}
+	catalog := buildSeedCatalog()
 
-	concertShows := []seedShowtime{
-		{"st1", "05:30 PM", "SUNSET", 17, 30},
-		{"st2", "07:30 PM", "DOLBY 360", 19, 30},
-		{"st3", "09:45 PM", "LASER", 21, 45},
+	// Inspect existing seat counts & layout signatures per showtime so steady-state restarts skip redundant seat UPSERTs (< 200ms).
+	existingSeats := make(map[string]struct {
+		count  int
+		hasPit bool
+	})
+	stStatRows, err := tx.Query(ctx, `
+		SELECT showtime_id, COUNT(*), COALESCE(BOOL_OR(row_label = 'PIT'), FALSE)
+		FROM event_seats
+		GROUP BY showtime_id
+	`)
+	if err != nil {
+		return fmt.Errorf("inspect existing seat grids: %w", err)
 	}
-	comedyShows := []seedShowtime{
-		{"st1", "06:00 PM", "LIVE", 18, 0},
-		{"st2", "08:15 PM", "SPECIAL", 20, 15},
-		{"st3", "10:15 PM", "LATE SHOW", 22, 15},
-	}
-	screeningShows := []seedShowtime{
-		{"st1", "07:00 PM", "4K LASER", 19, 0},
-		{"st2", "08:30 PM", "IMAX", 20, 30},
-		{"st3", "10:00 PM", "LOUNGE", 22, 0},
-	}
-	techShows := []seedShowtime{
-		{"st1", "09:30 AM", "KEYNOTE", 9, 30},
-		{"st2", "01:30 PM", "SYSTEMS", 13, 30},
-		{"st3", "04:30 PM", "AI LABS", 16, 30},
-	}
-
-	threeTiers := func(vipBase, vipMax, goldBase, goldMax, genBase, genMax float64) []seedTier {
-		return []seedTier{
-			{"vip", "VIP", vipBase, vipMax, 10, []string{"J", "I"}, 4, 7, ""},
-			{"gold", "GOLD", goldBase, goldMax, 14, []string{"H", "G", "F", "E"}, 5, 10, ""},
-			{"general", "GENERAL", genBase, genMax, 14, []string{"D", "C", "B", "A"}, 5, 10, "A"},
+	for stStatRows.Next() {
+		var stID string
+		var cnt int
+		var hasPit bool
+		if err := stStatRows.Scan(&stID, &cnt, &hasPit); err != nil {
+			stStatRows.Close()
+			return fmt.Errorf("scan existing seat stats: %w", err)
 		}
+		existingSeats[stID] = struct {
+			count  int
+			hasPit bool
+		}{count: cnt, hasPit: hasPit}
 	}
-	twoTiers := func(vipBase, vipMax, genBase, genMax float64) []seedTier {
-		return []seedTier{
-			{"vip", "VIP", vipBase, vipMax, 10, []string{"H", "G"}, 4, 7, ""},
-			{"general", "GENERAL", genBase, genMax, 14, []string{"F", "E", "D", "C", "B", "A"}, 5, 10, "A"},
-		}
-	}
-
-	catalog := []seedEvent{
-		{
-			id: "evt_diljit_blr", slug: "diljit-dosanjh-dil-luminati-blr", title: "Diljit Dosanjh — Dil-Luminati Arena",
-			desc: "Sold-out stadium production with 360-degree pyrotechnics, kinetic light rigs, and high-energy live hits.",
-			category: "Music", city: "Bengaluru", venue: "M. Chinnaswamy Arena",
-			gradient: "linear-gradient(135deg, #6366f1 0%, #ec4899 100%)", imageURL: "/assets/events/diljit-luminati.jpg",
-			badge: "Flash Drop", daysOut: 7, showtimes: concertShows,
-			tiers: threeTiers(4999, 7999, 2499, 3999, 1199, 1899),
-		},
-		{
-			id: "evt_ar_rahman", slug: "ar-rahman-symphony-delhi", title: "A.R. Rahman — Symphony Live",
-			desc: "An unforgettable orchestral evening featuring 60 live musicians and iconic cinematic scores.",
-			category: "Music", city: "New Delhi", venue: "JLN Stadium",
-			gradient: "linear-gradient(135deg, #f59e0b 0%, #ef4444 100%)", imageURL: "/assets/events/ar-rahman-symphony.jpg",
-			badge: "Flagship", daysOut: 12, showtimes: concertShows,
-			tiers: threeTiers(6999, 10999, 3499, 5499, 1499, 2399),
-		},
-		{
-			id: "evt_zakir_khan", slug: "zakir-khan-tathastu-ggn", title: "Zakir Khan — Tathastu Special",
-			desc: "Two hours of brand-new storytelling, sharp wit, and crowd favorites in an intimate theatre.",
-			category: "Comedy", city: "Gurugram", venue: "Apparel House Auditorium",
-			gradient: "linear-gradient(135deg, #10b981 0%, #0ea5e9 100%)", imageURL: "/assets/events/zakir-khan-tathastu.jpg",
-			badge: "Limited Seats", daysOut: 5, showtimes: comedyShows,
-			tiers: twoTiers(1999, 3199, 799, 1299),
-		},
-		{
-			id: "evt_sunburn_blr", slug: "sunburn-arena-fred-blr", title: "Sunburn Arena: Electronic Nights",
-			desc: "High-energy bass drops, laser tunnels, and late-night festival production under the stars.",
-			category: "Festival", city: "Bengaluru", venue: "Bhartiya City Grounds",
-			gradient: "linear-gradient(135deg, #8b5cf6 0%, #06b6d4 100%)", imageURL: "/assets/events/sunburn-electronic.jpg",
-			badge: "Selling Fast", daysOut: 15, showtimes: concertShows,
-			tiers: threeTiers(5499, 8799, 2999, 4799, 1599, 2499),
-		},
-		{
-			id: "evt_f1_screening", slug: "f1-grand-prix-live-blr", title: "F1 Grand Prix Screening & Sim Zone",
-			desc: "4K giant screen race screening with live telemetry commentary and racing simulators.",
-			category: "Sports", city: "Bengaluru", venue: "Indiranagar Rooftop",
-			gradient: "linear-gradient(135deg, #dc2626 0%, #1e293b 100%)", imageURL: "/assets/events/f1-screening.jpg",
-			badge: "Watch Party", daysOut: 9, showtimes: screeningShows,
-			tiers: twoTiers(1499, 2399, 599, 999),
-		},
-		{
-			id: "evt_ai_summit", slug: "bengaluru-go-ai-summit", title: "Bengaluru Systems, Go & AI Summit",
-			desc: "Deep-dive engineering talks on distributed locks, Go concurrency, and production RAG pipelines.",
-			category: "Tech", city: "Bengaluru", venue: "BIEC Convention Hall",
-			gradient: "linear-gradient(135deg, #0284c7 0%, #2dd4bf 100%)", imageURL: "/assets/events/go-ai-summit.jpg",
-			badge: "Developers", daysOut: 18, showtimes: techShows,
-			tiers: twoTiers(3999, 5999, 1299, 1999),
-		},
-		{
-			id: "evt_prateek_kuhad", slug: "prateek-kuhad-silhouettes", title: "Prateek Kuhad — Silhouettes Tour",
-			desc: "Acoustic indie evening under warm string lights with an extended encore set.",
-			category: "Music", city: "Gurugram", venue: "CyberHub Open Grounds",
-			gradient: "linear-gradient(135deg, #fb7185 0%, #f59e0b 100%)", imageURL: "/assets/events/prateek-kuhad-tour.jpg",
-			badge: "Acoustic", daysOut: 21, showtimes: concertShows,
-			tiers: twoTiers(3499, 5499, 1299, 1999),
-		},
-		{
-			id: "evt_biswa_comedy", slug: "biswa-kalyan-rath-live", title: "Biswa Kalyan Rath — Unfiltered",
-			desc: "Sharp observational comedy night recorded live with zero phones allowed in the front rows.",
-			category: "Comedy", city: "Bengaluru", venue: "Good Shepherd Auditorium",
-			gradient: "linear-gradient(135deg, #14b8a6 0%, #3b82f6 100%)", imageURL: "/assets/events/biswa-unfiltered.jpg",
-			badge: "Weekend", daysOut: 4, showtimes: comedyShows,
-			tiers: twoTiers(1499, 2399, 699, 1099),
-		},
-		{
-			id: "evt_cricket_finale", slug: "champions-cricket-fanpark", title: "T20 Finale Fan Park & DJ Night",
-			desc: "Stadium-grade LED walls, food trucks, team merch stalls, and post-match DJ set.",
-			category: "Sports", city: "New Delhi", venue: "Select Citywalk Plaza",
-			gradient: "linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)", imageURL: "/assets/events/cricket-fanpark.jpg",
-			badge: "Fan Park", daysOut: 11, showtimes: screeningShows,
-			tiers: twoTiers(1799, 2799, 499, 899),
-		},
-		{
-			id: "evt_nh7_indie", slug: "nh7-indie-weekender-pune", title: "NH7 Indie Weekender Showcase",
-			desc: "Three stages of indie rock, hip-hop, and fusion artists across a two-day carnival.",
-			category: "Festival", city: "Pune", venue: "Mahalakshmi Lawns",
-			gradient: "linear-gradient(135deg, #ec4899 0%, #8b5cf6 100%)", imageURL: "/assets/events/nh7-weekender.jpg",
-			badge: "2-Day Pass", daysOut: 28, showtimes: concertShows,
-			tiers: threeTiers(4499, 6999, 2299, 3599, 999, 1599),
-		},
-	}
+	stStatRows.Close()
 
 	nowDay := time.Now().Truncate(24 * time.Hour)
 	seatBatch := &pgx.Batch{}
@@ -415,10 +304,10 @@ ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email;
 		firstStartsAt := time.Date(evDay.Year(), evDay.Month(), evDay.Day(), firstShow.hour, firstShow.min, 0, 0, time.Local)
 
 		_, err := tx.Exec(ctx, `
-			INSERT INTO events (id, slug, title, description, category, city, venue, poster_gradient, image_url, badge_label, starts_at, ends_at, sale_starts_at, sale_ends_at, status)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-			        $11::timestamptz,
-			        $11::timestamptz + INTERVAL '3 hours',
+			INSERT INTO events (id, slug, title, description, category, city, venue, poster_gradient, image_url, badge_label, seat_layout, starts_at, ends_at, sale_starts_at, sale_ends_at, status)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+			        $12::timestamptz,
+			        $12::timestamptz + INTERVAL '3 hours',
 			        NOW() - INTERVAL '1 hour',
 			        NOW() + INTERVAL '45 days',
 			        'ACTIVE')
@@ -432,14 +321,22 @@ ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email;
 				poster_gradient = EXCLUDED.poster_gradient,
 				image_url = EXCLUDED.image_url,
 				badge_label = EXCLUDED.badge_label,
+				seat_layout = EXCLUDED.seat_layout,
 				starts_at = EXCLUDED.starts_at,
 				ends_at = EXCLUDED.ends_at,
 				sale_starts_at = EXCLUDED.sale_starts_at,
 				sale_ends_at = EXCLUDED.sale_ends_at,
 				status = 'ACTIVE'
-		`, ev.id, ev.slug, ev.title, ev.desc, ev.category, ev.city, ev.venue, ev.gradient, ev.imageURL, ev.badge, firstStartsAt)
+		`, ev.id, ev.slug, ev.title, ev.desc, ev.category, ev.city, ev.venue, ev.gradient, ev.imageURL, ev.badge, ev.seatLayout, firstStartsAt)
 		if err != nil {
 			return fmt.Errorf("seed event %s: %w", ev.id, err)
+		}
+
+		expectedSeatsPerShow := 0
+		for _, t := range ev.tiers {
+			for _, r := range t.rows {
+				expectedSeatsPerShow += r.count
+			}
 		}
 
 		for stIdx, st := range ev.showtimes {
@@ -459,8 +356,22 @@ ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email;
 				return fmt.Errorf("seed showtime %s: %w", showtimeID, err)
 			}
 
+			stat, hasExisting := existingSeats[showtimeID]
+			needsStadiumFlag := ev.seatLayout == "STADIUM_CENTER"
+			seatsAlreadyValid := hasExisting && stat.count == expectedSeatsPerShow && stat.hasPit == needsStadiumFlag
+
+			// If showtime switched layout (e.g. THEATER -> STADIUM_CENTER), replace its seat rows cleanly.
+			if hasExisting && !seatsAlreadyValid {
+				if _, err := tx.Exec(ctx, `DELETE FROM event_seats WHERE showtime_id = $1`, showtimeID); err != nil {
+					return fmt.Errorf("reset seats for upgraded layout %s: %w", showtimeID, err)
+				}
+			}
+
 			for _, t := range ev.tiers {
-				capCount := len(t.rows) * t.seatsPerRow
+				capCount := 0
+				for _, r := range t.rows {
+					capCount += r.count
+				}
 				invID := fmt.Sprintf("inv_%s_%s", showtimeID, t.suffix)
 				_, err := tx.Exec(ctx, `
 					INSERT INTO ticket_inventory (id, event_id, showtime_id, ticket_type, total_capacity, remaining_capacity, price, base_price, min_price, max_price, surge_enabled, version)
@@ -481,13 +392,17 @@ ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email;
 					return fmt.Errorf("seed inventory %s/%s: %w", showtimeID, t.tier, err)
 				}
 
-				for _, rowLbl := range t.rows {
-					for num := 1; num <= t.seatsPerRow; num++ {
-						label := fmt.Sprintf("%s%d", rowLbl, num)
+				if seatsAlreadyValid {
+					continue
+				}
+
+				for _, rowSpec := range t.rows {
+					for num := 1; num <= rowSpec.count; num++ {
+						label := fmt.Sprintf("%s%d", rowSpec.label, num)
 						seatID := fmt.Sprintf("%s_%s", showtimeID, label)
-						isBest := num >= t.bestMin && num <= t.bestMax
+						isBest := rowSpec.bestMax > 0 && num >= rowSpec.bestMin && num <= rowSpec.bestMax
 						seatKind := "STANDARD"
-						if t.accessibleAt != "" && rowLbl == t.accessibleAt && num <= 2 {
+						if rowSpec.accessMax > 0 && num >= rowSpec.accessMin && num <= rowSpec.accessMax {
 							seatKind = "ACCESSIBLE"
 							isBest = false
 						}
@@ -497,22 +412,24 @@ ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email;
 							ON CONFLICT (event_id, showtime_id, label) DO UPDATE SET
 								is_best_seat = EXCLUDED.is_best_seat,
 								seat_kind = EXCLUDED.seat_kind
-						`, seatID, ev.id, showtimeID, t.tier, rowLbl, num, label, isBest, seatKind)
+						`, seatID, ev.id, showtimeID, t.tier, rowSpec.label, num, label, isBest, seatKind)
 					}
 				}
 			}
 		}
 	}
 
-	br := tx.SendBatch(ctx, seatBatch)
-	for i := 0; i < seatBatch.Len(); i++ {
-		if _, err := br.Exec(); err != nil {
-			_ = br.Close()
-			return fmt.Errorf("seed seat batch item %d: %w", i, err)
+	if seatBatch.Len() > 0 {
+		br := tx.SendBatch(ctx, seatBatch)
+		for i := 0; i < seatBatch.Len(); i++ {
+			if _, err := br.Exec(); err != nil {
+				_ = br.Close()
+				return fmt.Errorf("seed seat batch item %d: %w", i, err)
+			}
 		}
-	}
-	if err := br.Close(); err != nil {
-		return fmt.Errorf("close seat batch: %w", err)
+		if err := br.Close(); err != nil {
+			return fmt.Errorf("close seat batch: %w", err)
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {

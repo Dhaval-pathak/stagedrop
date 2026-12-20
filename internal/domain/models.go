@@ -62,6 +62,7 @@ type EventTier struct {
 	PosterGradient    string    `json:"poster_gradient"`
 	ImageURL          string    `json:"image_url"`
 	BadgeLabel        string    `json:"badge_label"`
+	SeatLayout        string    `json:"seat_layout"`
 	ShowtimeID        string    `json:"showtime_id"`
 	SlotLabel         string    `json:"slot_label,omitempty"`
 	FormatLabel       string    `json:"format_label,omitempty"`
@@ -89,6 +90,7 @@ type EventSummary struct {
 	PosterGradient string      `json:"posterGradient"`
 	ImageURL       string      `json:"imageUrl"`
 	BadgeLabel     string      `json:"badgeLabel"`
+	SeatLayout     string      `json:"seatLayout"`
 	StartsAt       time.Time   `json:"startsAt"`
 	LowestPrice    string      `json:"lowestPrice"`
 	TotalRemaining int         `json:"totalRemaining"`
