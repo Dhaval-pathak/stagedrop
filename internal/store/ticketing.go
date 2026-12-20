@@ -112,7 +112,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
 // ListEvents returns active showtime inventory tiers enriched with live dynamic surge prices.
 func (s *Store) ListEvents(ctx context.Context) ([]domain.EventTier, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT event_id, title, category, city, COALESCE(venue, ''), poster_gradient, COALESCE(image_url, ''), badge_label,
+		SELECT event_id, title, category, city, COALESCE(venue, ''), poster_gradient, COALESCE(image_url, ''), badge_label, COALESCE(seat_layout, 'THEATER'),
 		       showtime_id, slot_label, format_label, starts_at,
 		       ticket_type, total_capacity, remaining_capacity,
 		       CASE WHEN base_price > 0 THEN base_price::text ELSE price::text END,
@@ -131,7 +131,7 @@ func (s *Store) ListEvents(ctx context.Context) ([]domain.EventTier, error) {
 	for rows.Next() {
 		var t domain.EventTier
 		if err := rows.Scan(
-			&t.EventID, &t.Title, &t.Category, &t.City, &t.Venue, &t.PosterGradient, &t.ImageURL, &t.BadgeLabel,
+			&t.EventID, &t.Title, &t.Category, &t.City, &t.Venue, &t.PosterGradient, &t.ImageURL, &t.BadgeLabel, &t.SeatLayout,
 			&t.ShowtimeID, &t.SlotLabel, &t.FormatLabel, &t.StartsAt,
 			&t.TicketType, &t.TotalCapacity, &t.RemainingCapacity,
 			&t.BasePrice, &t.MinPrice, &t.MaxPrice, &t.SurgeEnabled,
@@ -193,6 +193,7 @@ func (s *Store) ListEventSummaries(ctx context.Context) ([]domain.EventSummary, 
 				PosterGradient: t.PosterGradient,
 				ImageURL:       t.ImageURL,
 				BadgeLabel:     t.BadgeLabel,
+				SeatLayout:     t.SeatLayout,
 				StartsAt:       starts,
 				LowestPrice:    t.Price,
 				Tiers:          make([]domain.EventTier, 0),
