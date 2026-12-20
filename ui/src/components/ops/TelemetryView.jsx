@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Activity, Database, Radio, RefreshCw } from 'lucide-react';
+import { adminAuthHeaders } from '../../lib/api';
 
-export default function TelemetryView({ apiBase, showToast }) {
+export default function TelemetryView({ apiBase, showToast, isAdmin = false }) {
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState('all');
   const [rpsHistory, setRpsHistory] = useState([]);
@@ -54,8 +55,13 @@ export default function TelemetryView({ apiBase, showToast }) {
 
   const relayMutation = useMutation({
     mutationFn: async () => {
-      const res = await fetch(`${apiBase}/api/worker/relay-now`, { method: 'POST' });
-      return res.json();
+      const res = await fetch(`${apiBase}/api/worker/relay-now`, {
+        method: 'POST',
+        headers: adminAuthHeaders()
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
     },
     onSuccess: (data) => {
       showToast(`Relayed ${data.published || 0} outbox event(s) (retried: ${data.retried || 0})`, 'success');
@@ -103,31 +109,68 @@ export default function TelemetryView({ apiBase, showToast }) {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="animate-page-enter space-y-4 sm:space-y-5">
+      {/* Header + Action */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-extrabold flex items-center gap-2">
-            <Activity size={20} className="text-[var(--accent-bright)]" /> Live Ops &amp; Error Telemetry
+          <h2 className="text-lg sm:text-xl font-extrabold flex items-center gap-2">
+            <Activity size={20} className="text-[var(--accent-bright)]" /> Live Ops Metrics
           </h2>
           <p className="text-xs text-[var(--text-secondary)]">
-            Real-time Go server counters, 30-second RPS sparkline, pgxpool usage, and Kafka/Redis outbox metrics via SSE.
+            Real-time Go counters, 30s RPS sparkline, pgxpool &amp; broker health via SSE.
           </p>
         </div>
-        <button
-          onClick={() => relayMutation.mutate()}
-          disabled={relayMutation.isPending}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-        >
-          <RefreshCw size={14} className={relayMutation.isPending ? 'animate-spin' : ''} /> Relay Outbox Now
-        </button>
+        {isAdmin && (
+          <button
+            onClick={() => relayMutation.mutate()}
+            disabled={relayMutation.isPending}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] active:scale-95 transition cursor-pointer"
+          >
+            <RefreshCw size={14} className={relayMutation.isPending ? 'animate-spin' : ''} /> Relay Outbox Now
+          </button>
+        )}
+      </div>
+
+      {/* Mobile Profound Live Cockpit Card (sm:hidden) */}
+      <div className="sm:hidden rounded-2xl p-4 bg-gradient-to-br from-rose-500/10 via-[var(--bg-surface)] to-sky-500/10 border border-[var(--border-strong)] space-y-3 shadow-sm">
+        <div className="flex items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2 text-xs font-extrabold">
+            <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
+            <span>SSE Stream Live</span>
+          </div>
+          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase bg-[var(--info-soft)] text-[var(--info)]">
+            Broker: {snap.broker?.activeBroker || 'redis'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="rounded-xl p-2 bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)]">
+            <div className="text-[10px] text-[var(--text-muted)] font-semibold">LIVE RPS</div>
+            <div className="font-mono text-base font-extrabold text-[var(--info)]">
+              {rpsHistory.length > 0 ? rpsHistory[rpsHistory.length - 1] : 0}
+            </div>
+          </div>
+          <div className="rounded-xl p-2 bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)]">
+            <div className="text-[10px] text-[var(--text-muted)] font-semibold">p95</div>
+            <div className="font-mono text-base font-extrabold text-[var(--warning)]">
+              {(snap.p95Ms || 0).toFixed(1)}ms
+            </div>
+          </div>
+          <div className="rounded-xl p-2 bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)]">
+            <div className="text-[10px] text-[var(--text-muted)] font-semibold">POOL</div>
+            <div className="font-mono text-base font-extrabold">
+              {snap.pool?.acquiredConns ?? 0}/{snap.pool?.maxConns ?? 40}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* KPI Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
         {kpis.map((k) => (
-          <div key={k.label} className="rounded-2xl p-4 bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm">
+          <div key={k.label} className="rounded-2xl p-3.5 sm:p-4 bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm">
             <div className="text-[11px] font-semibold text-[var(--text-muted)]">{k.label}</div>
-            <div className={`font-mono text-xl font-extrabold mt-1 ${k.cls}`}>{k.val}</div>
+            <div className={`font-mono text-lg sm:text-xl font-extrabold mt-1 ${k.cls}`}>{k.val}</div>
           </div>
         ))}
       </div>
@@ -273,7 +316,44 @@ export default function TelemetryView({ apiBase, showToast }) {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Request & Error Stream Cards (zero horizontal overflow on 390px) */}
+        <div className="sm:hidden space-y-2">
+          {events.length === 0 ? (
+            <div className="py-5 text-center text-xs text-[var(--text-muted)]">
+              No matching events captured yet.
+            </div>
+          ) : (
+            events.slice(0, 20).map((ev) => (
+              <div
+                key={ev.id}
+                className="rounded-xl p-3 bg-[var(--bg-elevated)]/65 border border-[var(--border-subtle)] space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`px-2 py-0.5 rounded-full font-mono text-[10px] font-bold shrink-0 ${statusPillClass(ev.status)}`}>
+                      {ev.status}
+                    </span>
+                    <span className="font-mono text-[11px] font-bold truncate">
+                      {ev.method} {ev.path}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[11px] font-bold text-[var(--info)] shrink-0">
+                    {ev.latencyMs.toFixed(1)}ms
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
+                  <span className="font-mono">{new Date(ev.timestamp).toLocaleTimeString()} · {ev.source}</span>
+                  <span className={ev.error ? 'text-[var(--danger)] font-semibold truncate' : 'truncate'}>
+                    {ev.error || 'OK'}
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Full Telemetry Table */}
+        <div className="hidden sm:block overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="text-[var(--text-muted)] border-b border-[var(--border-subtle)]">

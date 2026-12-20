@@ -1,53 +1,80 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Search,
   MapPin,
-  Calendar,
-  TrendingUp,
-  Clock,
   CheckCircle2,
   AlertCircle,
-  CreditCard,
   ShieldCheck,
-  Ticket,
   Wrench,
   RefreshCw,
-  Sparkles,
   ArrowUpDown,
-  Copy
+  ChevronRight,
+  ChevronLeft,
+  Radio,
+  Database
 } from 'lucide-react';
-import Navbar from './components/Navbar';
-import SeatMapModal, { formatINR } from './components/SeatMapModal';
-import TelemetryView from './components/TelemetryView';
-import AdminView from './components/AdminView';
-import CustomSelect from './components/CustomSelect';
+import Navbar from './components/layout/Navbar';
+import MobileBottomNav from './components/layout/MobileBottomNav';
+import SpotlightCarousel from './components/events/SpotlightCarousel';
+import EventCard from './components/events/EventCard';
+import FloatingTelemetry, { ArchitectureOverview } from './components/ops/FloatingTelemetry';
+import TelemetryView from './components/ops/TelemetryView';
+import SeatMapModal from './components/booking/SeatMapModal';
+import HoldCard from './components/passes/HoldCard';
+import PassDetailModal, { QrStub } from './components/passes/PassDetailModal';
+import CustomSelect from './components/common/CustomSelect';
+import AdminLoginModal from './components/ops/AdminLoginModal';
+import {
+  ACTIVE_TAB_KEY,
+  API_BASE,
+  adminAuthHeaders,
+  clearAdminSession,
+  fetchJSON,
+  formatINR,
+  getAdminToken
+} from './lib/api';
 
-const API_BASE = 'http://localhost:3000';
-
-async function fetchJSON(url) {
-  const res = await fetch(url);
-  if (!res.ok) {
-    const err = new Error(`HTTP ${res.status}`);
-    err.status = res.status;
-    throw err;
-  }
-  return res.json();
-}
+const AdminView = lazy(() => import('./components/ops/AdminView'));
 
 export default function App() {
   const queryClient = useQueryClient();
 
-  const [selectedUser, setSelectedUser] = useState('usr_alice');
-  const [activeTab, setActiveTab] = useState('discover');
+  const [selectedUser, setSelectedUser] = useState(() => localStorage.getItem('stagedrop_user') || 'usr_alice');
+  const [isAdmin, setIsAdmin] = useState(() => Boolean(getAdminToken()));
+  const [adminLoginOpen, setAdminLoginOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState(() => {
+    const saved = localStorage.getItem(ACTIVE_TAB_KEY);
+    if (saved === 'admin' && getAdminToken()) return 'admin';
+    return 'discover';
+  });
+  const [mobileNavSection, setMobileNavSection] = useState('discover');
+  const [telemetrySubTab, setTelemetrySubTab] = useState('live');
+  const [isMobile, setIsMobile] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 640 : false));
   const [themeMode, setThemeMode] = useState(() => localStorage.getItem('stagedrop_theme') || 'system');
 
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [cityFilter, setCityFilter] = useState('All Cities');
   const [sortBy, setSortBy] = useState('soonest');
   const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [passesPage, setPassesPage] = useState(1);
   const [seatModalEventId, setSeatModalEventId] = useState(null);
+  const [selectedPass, setSelectedPass] = useState(null);
   const [toast, setToast] = useState(null);
+
+  const searchInputRef = useRef(null);
+  const filtersRef = useRef(null);
+
+  useEffect(() => {
+    localStorage.setItem('stagedrop_user', selectedUser);
+  }, [selectedUser]);
+
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth < 640);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('stagedrop_theme', themeMode);
@@ -75,6 +102,63 @@ export default function App() {
 
   const apiOnline = Boolean(healthQuery.isSuccess && healthQuery.data?.status === 'ok');
   const isMaintenance = healthQuery.isError || (healthQuery.isFetched && !apiOnline);
+
+  const handleLogoutAdmin = (nextUserId) => {
+    clearAdminSession();
+    setIsAdmin(false);
+    if (nextUserId) {
+      setSelectedUser(nextUserId);
+    }
+    setActiveTab('discover');
+    setMobileNavSection('discover');
+    if (!nextUserId) {
+      window.location.reload();
+    } else {
+      showToast('Logged out of Admin mode.', 'info');
+    }
+  };
+
+  useQuery({
+    queryKey: ['adminSession', isAdmin],
+    queryFn: () => fetchJSON(`${API_BASE}/api/admin/session`, { headers: adminAuthHeaders() }),
+    enabled: apiOnline && isAdmin,
+    refetchInterval: 30000,
+    onSuccess: (data) => {
+      if (data && data.authenticated === false) {
+        clearAdminSession();
+        setIsAdmin(false);
+        if (activeTab === 'admin') setActiveTab('discover');
+      }
+    }
+  });
+
+  useEffect(() => {
+    if (!isAdmin && activeTab === 'admin') {
+      setActiveTab('discover');
+    }
+  }, [isAdmin, activeTab]);
+
+  useEffect(() => {
+    setPassesPage(1);
+  }, [selectedUser]);
+
+  useEffect(() => {
+    if (activeTab !== 'discover') {
+      setMobileNavSection(activeTab);
+      return;
+    }
+    const handleScroll = () => {
+      if (!filtersRef.current) return;
+      const top = filtersRef.current.getBoundingClientRect().top;
+      if (searchQuery.trim().length > 0 || top <= 180) {
+        setMobileNavSection('search');
+      } else {
+        setMobileNavSection('discover');
+      }
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [activeTab, searchQuery]);
 
   const usersQuery = useQuery({
     queryKey: ['users'],
@@ -171,19 +255,54 @@ export default function App() {
     });
   }, [catalog, categoryFilter, cityFilter, searchQuery, sortBy]);
 
-  const spotlightEvent = useMemo(
-    () => catalog.find((e) => e.eventId === 'evt_diljit_blr') || catalog[0] || null,
-    [catalog]
+  useEffect(() => {
+    setPage(1);
+  }, [categoryFilter, cityFilter, searchQuery, sortBy]);
+
+  const catalogPageSize = isMobile ? 10 : 9;
+  const totalPages = Math.max(1, Math.ceil(filteredEvents.length / catalogPageSize));
+  const safePage = Math.min(page, totalPages);
+  const paginatedEvents = useMemo(
+    () => filteredEvents.slice((safePage - 1) * catalogPageSize, safePage * catalogPageSize),
+    [filteredEvents, safePage, catalogPageSize]
   );
 
+  const goToPage = (nextPage) => {
+    const clamped = Math.max(1, Math.min(totalPages, nextPage));
+    setPage(clamped);
+    filtersRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleSearchJump = () => {
+    setActiveTab('discover');
+    setMobileNavSection('search');
+    setTimeout(() => {
+      filtersRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      searchInputRef.current?.focus();
+    }, 90);
+  };
+
+  const handleDiscoverJump = () => {
+    setActiveTab('discover');
+    setMobileNavSection('discover');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const pendingHolds = reservations.filter((r) => r.status === 'PENDING');
+  const passPageSize = isMobile ? 4 : 6;
+  const totalPassPages = Math.max(1, Math.ceil(orders.length / passPageSize));
+  const safePassesPage = Math.min(passesPage, totalPassPages);
+  const paginatedOrders = useMemo(
+    () => orders.slice((safePassesPage - 1) * passPageSize, safePassesPage * passPageSize),
+    [orders, safePassesPage, passPageSize]
+  );
   const activeBuyer = users.find((u) => u.id === selectedUser) || { name: selectedUser };
 
   return (
     <div className="min-h-screen">
       {toast && (
         <div
-          className={`fixed bottom-4 right-4 left-4 sm:left-auto z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[var(--bg-surface)] border shadow-2xl text-xs font-semibold ${
+          className={`fixed bottom-20 sm:bottom-5 right-4 left-4 sm:left-auto z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[var(--bg-surface)] border shadow-2xl text-xs font-semibold ${
             toast.type === 'error'
               ? 'border-rose-500/60 text-rose-400'
               : toast.type === 'info'
@@ -206,9 +325,12 @@ export default function App() {
         onChangeTheme={setThemeMode}
         apiOnline={apiOnline}
         passesCount={pendingHolds.length + orders.length}
+        isAdmin={isAdmin}
+        onRequestAdminLogin={() => setAdminLoginOpen(true)}
+        onLogoutAdmin={handleLogoutAdmin}
       />
 
-      <main className="max-w-5xl mx-auto px-3 sm:px-6 py-5 sm:py-7 pb-14 space-y-6 sm:space-y-7">
+      <main className="max-w-5xl mx-auto px-3 sm:px-6 py-5 sm:py-7 pb-24 sm:pb-14 space-y-6 sm:space-y-7">
         {isMaintenance ? (
           <section className="max-w-lg mx-auto my-8 sm:my-10 p-7 sm:p-10 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-xl text-center flex flex-col items-center gap-4">
             <div className="w-14 h-14 rounded-2xl bg-[var(--warning-soft)] text-[var(--warning)] flex items-center justify-center">
@@ -234,69 +356,25 @@ export default function App() {
           <>
             {activeTab === 'discover' && (
               <>
-                {/* Featured Drop Spotlight Banner */}
-                {spotlightEvent && (
-                  <section
-                    style={{ background: spotlightEvent.posterGradient }}
-                    className="relative overflow-hidden rounded-2xl p-4 sm:p-7 text-white shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-5"
-                  >
-                    {spotlightEvent.imageUrl && (
-                      <img
-                        src={spotlightEvent.imageUrl}
-                        alt={spotlightEvent.title}
-                        className="absolute inset-0 w-full h-full object-cover opacity-45 mix-blend-luminosity pointer-events-none"
-                      />
-                    )}
-                    <div className="absolute inset-0 bg-gradient-to-r from-slate-950/90 via-slate-950/65 to-slate-950/35 pointer-events-none" />
-                    <div className="relative z-10 space-y-2 max-w-xl">
-                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/40 backdrop-blur-sm text-[11px] font-bold tracking-wide uppercase">
-                        <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                        <Sparkles size={12} className="text-amber-400" /> Spotlight · {spotlightEvent.city}
-                      </div>
-                      <h2 className="text-xl sm:text-3xl font-extrabold tracking-tight leading-tight">
-                        {spotlightEvent.title}
-                      </h2>
-                      <p className="text-xs sm:text-sm text-white/90 leading-relaxed">
-                        {spotlightEvent.description}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-3 sm:gap-4 pt-1 text-xs text-white/90 font-medium">
-                        <span className="inline-flex items-center gap-1.5">
-                          <MapPin size={13} className="text-rose-400" /> {spotlightEvent.venue}
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <Calendar size={13} className="text-amber-400" />
-                          {new Date(spotlightEvent.startsAt).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="relative z-10 shrink-0 bg-black/45 backdrop-blur-md border border-white/20 rounded-2xl p-3.5 sm:p-4 sm:min-w-[210px] space-y-2.5 sm:space-y-3">
-                      <div className="flex items-center justify-between text-xs gap-4">
-                        <span className="text-white/80">Starts from</span>
-                        <span className="font-mono font-bold text-amber-300">
-                          {spotlightEvent.totalRemaining} seats left
-                        </span>
-                      </div>
-                      <div className="text-xl sm:text-2xl font-extrabold">{formatINR(spotlightEvent.lowestPrice)}</div>
-                      <button
-                        onClick={() => setSeatModalEventId(spotlightEvent.eventId)}
-                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-rose-500 to-orange-500 text-white font-bold text-xs hover:opacity-95 transition cursor-pointer shadow-lg shadow-rose-500/25"
-                      >
-                        <Ticket size={14} /> Select Seats Now
-                      </button>
-                    </div>
-                  </section>
-                )}
+                {/* Auto + Touch/Arrow Spotlight Carousel */}
+                <SpotlightCarousel
+                  events={catalog}
+                  onBook={(id) => setSeatModalEventId(id)}
+                />
 
                 {/* Search, City & Category Filters */}
-                <section className="rounded-2xl p-4 sm:p-5 bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm space-y-3.5 sm:space-y-4">
+                <section
+                  id="catalog-filters"
+                  ref={filtersRef}
+                  className="scroll-mt-20 rounded-2xl p-4 sm:p-5 bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm space-y-3.5 sm:space-y-4"
+                >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <h1 className="text-base sm:text-xl font-extrabold tracking-tight">
                         All Live Experiences ({filteredEvents.length})
                       </h1>
                       <p className="text-xs text-[var(--text-secondary)]">
-                        Pick a show to explore live seat availability and instant passes.
+                        Page {safePage} of {totalPages} · Pick a show to explore live seats and instant digital passes.
                       </p>
                     </div>
 
@@ -304,6 +382,7 @@ export default function App() {
                       <div className="relative w-full sm:w-56">
                         <Search size={14} className="absolute left-3 top-2.5 text-[var(--text-muted)]" />
                         <input
+                          ref={searchInputRef}
                           placeholder="Search artist, venue..."
                           value={searchQuery}
                           onChange={(e) => setSearchQuery(e.target.value)}
@@ -360,113 +439,75 @@ export default function App() {
                   </div>
                 </section>
 
-                {/* Mobile Horizontal Snap Slider / Desktop Grid */}
+                {/* Synced 2-Col Mobile / 3-Col Desktop Poster Grid (9 events per page + Pagination) */}
                 {catalogQuery.isPending ? (
-                  <section className="flex overflow-x-auto gap-4 pb-2 sm:grid sm:grid-cols-2 lg:grid-cols-3 sm:overflow-visible no-scrollbar">
-                    {[1, 2, 3, 4, 5, 6].map((n) => (
-                      <div key={n} className="w-[84vw] max-w-[320px] shrink-0 sm:w-auto sm:max-w-none h-64 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] animate-pulse" />
+                  <section className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-5">
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+                      <div key={n} className="aspect-[3/4] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] animate-pulse" />
                     ))}
                   </section>
+                ) : filteredEvents.length === 0 ? (
+                  <div className="rounded-2xl p-10 text-center text-xs text-[var(--text-muted)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                    No shows match your filters right now. Try clearing search or selecting All Cities.
+                  </div>
                 ) : (
-                  <div className="space-y-2">
-                    <div className="sm:hidden flex items-center justify-between text-[11px] font-semibold text-[var(--text-muted)] px-1">
-                      <span>Swipe cards horizontally</span>
-                      <span>{filteredEvents.length} shows →</span>
-                    </div>
-                    <section className="flex overflow-x-auto snap-x snap-mandatory gap-4 pb-2 -mx-3 px-3 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-2 lg:grid-cols-3 sm:gap-5 sm:overflow-visible no-scrollbar">
-                      {filteredEvents.map((ev) => {
-                        const maxSurge = Math.max(...ev.tiers.map((t) => t.surge_pct || 0), 0);
-                        const soldOut = ev.totalRemaining <= 0;
-                        return (
-                          <article
-                            key={ev.eventId}
-                            className="w-[84vw] max-w-[320px] shrink-0 snap-center sm:w-auto sm:max-w-none rounded-2xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:-translate-y-0.5 transition flex flex-col shadow-sm"
-                          >
-                            <div
-                              style={{ background: ev.posterGradient }}
-                              className="group relative h-36 sm:h-40 overflow-hidden text-white flex flex-col justify-between p-4"
-                            >
-                              {ev.imageUrl && (
-                                <img
-                                  src={ev.imageUrl}
-                                  alt={ev.title}
-                                  loading="lazy"
-                                  className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                                />
-                              )}
-                              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-black/25" />
-                              <div className="relative z-10 flex items-center justify-between gap-2">
-                                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-black/55 backdrop-blur-sm">
-                                  {ev.category}
-                                </span>
-                                <div className="flex items-center gap-1.5">
-                                  {ev.showtimesCount > 1 && (
-                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-black/55 backdrop-blur-sm">
-                                      {ev.showtimesCount} Shows
-                                    </span>
-                                  )}
-                                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/20 backdrop-blur-sm">
-                                    {ev.badgeLabel}
-                                  </span>
-                                </div>
-                              </div>
-                              <h3 className="relative z-10 text-base font-extrabold leading-snug drop-shadow">{ev.title}</h3>
-                            </div>
-
-                            <div className="p-4 flex flex-col gap-2.5 flex-1">
-                              <div className="text-xs text-[var(--text-secondary)] space-y-1">
-                                <div className="flex items-center gap-1.5">
-                                  <Calendar size={13} className="text-[var(--accent-bright)] shrink-0" />
-                                  {new Date(ev.startsAt).toLocaleDateString('en-IN', {
-                                    weekday: 'short',
-                                    day: 'numeric',
-                                    month: 'short',
-                                    hour: '2-digit',
-                                    minute: '2-digit'
-                                  })}
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                  <MapPin size={13} className="text-[var(--accent-bright)] shrink-0" />
-                                  <span className="truncate">{ev.venue} · {ev.city}</span>
-                                </div>
-                              </div>
-
-                              <div className="mt-auto pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
-                                <div>
-                                  <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-                                    <span>From</span>
-                                    {maxSurge > 0 && (
-                                      <span className="inline-flex items-center gap-0.5 text-[var(--warning)] font-bold">
-                                        <TrendingUp size={11} /> High Demand
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="text-lg font-extrabold leading-tight">{formatINR(ev.lowestPrice)}</div>
-                                  <div className={`text-[11px] ${ev.totalRemaining <= 15 ? 'text-[var(--warning)] font-semibold' : 'text-[var(--text-muted)]'}`}>
-                                    {soldOut ? 'Sold Out' : `${ev.totalRemaining} seats left`}
-                                  </div>
-                                </div>
-
-                                <button
-                                  disabled={soldOut}
-                                  onClick={() => setSeatModalEventId(ev.eventId)}
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-rose-500 to-orange-500 text-white hover:opacity-95 disabled:opacity-45 transition cursor-pointer shadow-sm"
-                                >
-                                  <Ticket size={14} /> {soldOut ? 'Sold Out' : 'Book Tickets'}
-                                </button>
-                              </div>
-                            </div>
-                          </article>
-                        );
-                      })}
+                  <div className="space-y-5">
+                    <section key={`grid-${safePage}-${catalogPageSize}`} className="animate-page-enter grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-5">
+                      {paginatedEvents.map((ev) => (
+                        <EventCard key={ev.eventId} event={ev} onBook={setSeatModalEventId} />
+                      ))}
                     </section>
+
+                    {/* Pagination Bar */}
+                    {totalPages > 1 && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)]">
+                        <div className="text-[11px] sm:text-xs text-[var(--text-muted)]">
+                          Showing {(safePage - 1) * catalogPageSize + 1}–{Math.min(safePage * catalogPageSize, filteredEvents.length)} of {filteredEvents.length} events
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={safePage <= 1}
+                            onClick={() => goToPage(safePage - 1)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--bg-surface)] border border-[var(--border-subtle)] disabled:opacity-40 hover:border-[var(--accent)] active:scale-95 transition cursor-pointer"
+                          >
+                            <ChevronLeft size={14} /> Prev
+                          </button>
+
+                          {Array.from({ length: totalPages }, (_, i) => i + 1).map((pNum) => (
+                            <button
+                              key={pNum}
+                              type="button"
+                              onClick={() => goToPage(pNum)}
+                              className={`w-8 h-8 rounded-xl text-xs font-bold border active:scale-95 transition cursor-pointer ${
+                                pNum === safePage
+                                  ? 'bg-[var(--accent)] text-white border-[var(--accent)] shadow-sm'
+                                  : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
+                              }`}
+                            >
+                              {pNum}
+                            </button>
+                          ))}
+
+                          <button
+                            type="button"
+                            disabled={safePage >= totalPages}
+                            onClick={() => goToPage(safePage + 1)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--bg-surface)] border border-[var(--border-subtle)] disabled:opacity-40 hover:border-[var(--accent)] active:scale-95 transition cursor-pointer"
+                          >
+                            Next <ChevronRight size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </>
             )}
 
             {activeTab === 'passes' && (
-              <div className="space-y-6">
+              <div className="animate-page-enter space-y-6">
                 <div>
                   <h2 className="text-xl font-extrabold">My Passes &amp; Holds — {activeBuyer.name}</h2>
                   <p className="text-xs text-[var(--text-secondary)]">
@@ -483,7 +524,7 @@ export default function App() {
                       No active holds right now. Open any event in Discover to choose your seats.
                     </div>
                   ) : (
-                    <div className="flex overflow-x-auto snap-x snap-mandatory gap-4 pb-2 -mx-3 px-3 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-2 sm:overflow-visible no-scrollbar">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
                       {pendingHolds.map((res) => (
                         <HoldCard
                           key={res.reservationId}
@@ -496,76 +537,220 @@ export default function App() {
                   )}
                 </div>
 
-                <div className="space-y-3">
-                  <h3 className="flex items-center gap-1.5 text-xs font-bold tracking-wider uppercase text-[var(--text-secondary)]">
-                    <ShieldCheck size={15} className="text-[var(--success)]" /> Confirmed Digital Passes ({orders.length})
-                  </h3>
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-1.5 text-xs font-bold tracking-wider uppercase text-[var(--text-secondary)]">
+                      <ShieldCheck size={15} className="text-[var(--success)]" /> Confirmed Digital Passes ({orders.length})
+                    </h3>
+                    {totalPassPages > 1 && (
+                      <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                        Page {safePassesPage}/{totalPassPages}
+                      </span>
+                    )}
+                  </div>
                   {orders.length === 0 ? (
                     <div className="rounded-2xl p-6 text-center text-xs text-[var(--text-muted)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
                       No confirmed passes yet for {activeBuyer.name}.
                     </div>
                   ) : (
-                    <div className="flex overflow-x-auto snap-x snap-mandatory gap-4 pb-2 -mx-3 px-3 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-2 sm:overflow-visible no-scrollbar">
-                      {orders.map((ord) => (
-                        <div
-                          key={ord.id}
-                          className="w-[85vw] max-w-[340px] shrink-0 snap-center sm:w-auto sm:max-w-none ticket-perforated rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] border-l-4 border-l-sky-500 p-5 flex items-center justify-between gap-4 shadow-sm"
-                        >
-                          <div className="space-y-1.5 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-extrabold text-sm truncate">{ord.event_title}</span>
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--success-soft)] text-[var(--success)]">
-                                CONFIRMED
-                              </span>
-                            </div>
-                            <div className="text-xs text-[var(--text-secondary)] truncate">
-                              {ord.venue} · {ord.city}{ord.showtime_label ? ` · ${ord.showtime_label}` : ''}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
-                              <span className="px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] font-semibold">{ord.ticket_type}</span>
-                              <span className="px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-bright)] font-mono font-bold">
-                                {ord.seat_labels || `${ord.quantity}x`}
-                              </span>
-                              <span className="font-extrabold">{formatINR(ord.amount)}</span>
-                            </div>
-                            <div className="font-mono text-[10.5px] text-[var(--text-muted)] pt-1 flex items-center gap-2">
-                              <span>{ord.id} · {new Date(ord.created_at).toLocaleTimeString()}</span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  navigator.clipboard?.writeText(ord.id);
-                                  showToast(`Copied pass ID ${ord.id}`, 'info');
-                                }}
-                                title="Copy Order ID"
-                                className="hover:text-[var(--accent-bright)] cursor-pointer"
-                              >
-                                <Copy size={12} />
-                              </button>
-                            </div>
-                          </div>
+                    <>
+                      <div key={`passes-${safePassesPage}`} className="animate-page-enter grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                        {paginatedOrders.map((ord) => {
+                          const matchedEv = catalog.find((e) => e.eventId === ord.event_id);
+                          return (
+                            <div
+                              key={ord.id}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => setSelectedPass(ord)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setSelectedPass(ord);
+                                }
+                              }}
+                              className="ticket-perforated rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:-translate-y-0.5 active:scale-[0.98] transition-all border-l-4 border-l-rose-500 p-4 flex items-center justify-between gap-3.5 shadow-sm cursor-pointer group text-left"
+                            >
+                              <div className="space-y-2 min-w-0 flex-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--info-soft)] text-[var(--info)]">
+                                    CONFIRMED
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[10.5px] font-bold">
+                                    {ord.ticket_type}
+                                  </span>
+                                  <span className="ml-auto text-xs font-extrabold">{formatINR(ord.amount)}</span>
+                                </div>
 
-                          <div className="pl-3 border-l border-dashed border-[var(--border-strong)] shrink-0 flex flex-col items-center gap-1">
-                            <QrStub seed={ord.id} />
-                            <span className="font-mono text-[9px] text-[var(--text-muted)]">ENTRY QR</span>
+                                <div>
+                                  <div className="font-extrabold text-sm leading-snug truncate">{ord.event_title}</div>
+                                  <div className="text-xs text-[var(--text-secondary)] truncate mt-0.5">
+                                    {ord.venue} · {ord.city}
+                                    {ord.showtime_label ? ` · ${ord.showtime_label}` : ''}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-2 pt-1">
+                                  <span className="px-2.5 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-bright)] font-mono text-xs font-bold truncate">
+                                    Seats: {ord.seat_labels || `${ord.quantity}x`}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[var(--accent-bright)] group-hover:translate-x-0.5 transition shrink-0">
+                                    View Pass <ChevronRight size={13} />
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="pl-3 border-l border-dashed border-[var(--border-strong)] shrink-0 flex flex-col items-center gap-1">
+                                {matchedEv?.imageUrl ? (
+                                  <img
+                                    src={matchedEv.imageUrl}
+                                    alt=""
+                                    className="w-12 h-7 rounded-md object-cover border border-[var(--border-subtle)]"
+                                  />
+                                ) : null}
+                                <div className="p-[1.5px] rounded-lg bg-gradient-to-br from-rose-500 to-amber-400">
+                                  <QrStub seed={ord.id} size={48} />
+                                </div>
+                                <span className="font-mono text-[9px] text-[var(--text-muted)]">TAP QR</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {totalPassPages > 1 && (
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            Showing {(safePassesPage - 1) * passPageSize + 1}–{Math.min(safePassesPage * passPageSize, orders.length)} of {orders.length} passes
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={safePassesPage <= 1}
+                              onClick={() => setPassesPage((p) => Math.max(1, p - 1))}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--bg-surface)] border border-[var(--border-subtle)] disabled:opacity-40 hover:border-[var(--accent)] active:scale-95 transition cursor-pointer"
+                            >
+                              <ChevronLeft size={14} /> Prev
+                            </button>
+                            {Array.from({ length: totalPassPages }, (_, i) => i + 1).map((pNum) => (
+                              <button
+                                key={pNum}
+                                type="button"
+                                onClick={() => setPassesPage(pNum)}
+                                className={`w-8 h-8 rounded-xl text-xs font-bold border active:scale-95 transition cursor-pointer ${
+                                  pNum === safePassesPage
+                                    ? 'bg-[var(--accent)] text-white border-[var(--accent)] shadow-sm'
+                                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
+                                }`}
+                              >
+                                {pNum}
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              disabled={safePassesPage >= totalPassPages}
+                              onClick={() => setPassesPage((p) => Math.min(totalPassPages, p + 1))}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--bg-surface)] border border-[var(--border-subtle)] disabled:opacity-40 hover:border-[var(--accent)] active:scale-95 transition cursor-pointer"
+                            >
+                              Next <ChevronRight size={14} />
+                            </button>
                           </div>
                         </div>
-                      ))}
-                    </div>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
             )}
 
             {activeTab === 'telemetry' && (
-              <TelemetryView apiBase={API_BASE} showToast={showToast} />
+              <div className="animate-page-enter space-y-4">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTelemetrySubTab('live')}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border active:scale-95 transition cursor-pointer ${
+                      telemetrySubTab === 'live'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-bright)] border-rose-500/35'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    <Radio size={13} /> Live Metrics
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTelemetrySubTab('architecture')}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border active:scale-95 transition cursor-pointer ${
+                      telemetrySubTab === 'architecture'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-bright)] border-rose-500/35'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    <Database size={13} /> Architecture
+                  </button>
+                </div>
+
+                {telemetrySubTab === 'live' ? (
+                  <TelemetryView apiBase={API_BASE} showToast={showToast} isAdmin={isAdmin} />
+                ) : (
+                  <ArchitectureOverview isAdmin={isAdmin} />
+                )}
+              </div>
             )}
 
-            {activeTab === 'admin' && (
-              <AdminView apiBase={API_BASE} catalog={catalog} onRefresh={invalidateAll} showToast={showToast} />
+            {activeTab === 'admin' && isAdmin && (
+              <Suspense
+                fallback={
+                  <div className="h-48 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] animate-pulse" />
+                }
+              >
+                <div className="animate-page-enter">
+                  <AdminView
+                    apiBase={API_BASE}
+                    catalog={catalog}
+                    onRefresh={invalidateAll}
+                    showToast={showToast}
+                    onUnauthorized={() => handleLogoutAdmin()}
+                  />
+                </div>
+              </Suspense>
             )}
           </>
         )}
       </main>
+
+      <FloatingTelemetry
+        apiBase={API_BASE}
+        apiOnline={apiOnline}
+        isAdmin={isAdmin}
+        showToast={showToast}
+      />
+
+      <MobileBottomNav
+        activeNavId={mobileNavSection}
+        setActiveTab={setActiveTab}
+        setMobileNavSection={setMobileNavSection}
+        passesCount={pendingHolds.length + orders.length}
+        isAdmin={isAdmin}
+        onSearchJump={handleSearchJump}
+        onDiscoverJump={handleDiscoverJump}
+      />
+
+      <AdminLoginModal
+        apiBase={API_BASE}
+        open={adminLoginOpen}
+        onClose={() => setAdminLoginOpen(false)}
+      />
+
+      {selectedPass && (
+        <PassDetailModal
+          order={selectedPass}
+          matchedEvent={catalog.find((e) => e.eventId === selectedPass.event_id)}
+          buyerName={activeBuyer.name}
+          onClose={() => setSelectedPass(null)}
+          showToast={showToast}
+        />
+      )}
 
       {seatModalEventId && apiOnline && (
         <SeatMapModal
@@ -580,83 +765,6 @@ export default function App() {
           showToast={showToast}
         />
       )}
-    </div>
-  );
-}
-
-function QrStub({ seed }) {
-  const cells = [];
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  }
-  for (let r = 0; r < 7; r++) {
-    for (let c = 0; c < 7; c++) {
-      const corner = (r < 2 && c < 2) || (r < 2 && c > 4) || (r > 4 && c < 2);
-      const on = corner || (((hash >> ((r * 7 + c) % 24)) ^ (r + c)) & 1) === 1;
-      if (on) {
-        cells.push(<rect key={`${r}_${c}`} x={c * 8 + 2} y={r * 8 + 2} width="6.5" height="6.5" rx="1.2" fill="currentColor" />);
-      }
-    }
-  }
-  return (
-    <svg width="58" height="58" viewBox="0 0 60 60" className="text-[var(--text-primary)] bg-[var(--bg-elevated)] p-1 rounded-lg border border-[var(--border-subtle)]">
-      {cells}
-    </svg>
-  );
-}
-
-function HoldCard({ res, onCheckout, loading }) {
-  const [timeLeft, setTimeLeft] = useState(0);
-
-  useEffect(() => {
-    const exp = new Date(res.expiresAt).getTime();
-    const tick = () => setTimeLeft(Math.max(0, Math.floor((exp - Date.now()) / 1000)));
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, [res.expiresAt]);
-
-  const mins = String(Math.floor(timeLeft / 60)).padStart(2, '0');
-  const secs = String(timeLeft % 60).padStart(2, '0');
-  const expired = timeLeft <= 0;
-  const pctLeft = Math.min(100, Math.round((timeLeft / 300) * 100));
-
-  return (
-    <div
-      className={`w-[85vw] max-w-[340px] shrink-0 snap-center sm:w-auto sm:max-w-none rounded-2xl p-4 bg-[var(--bg-surface)] border border-[var(--border-subtle)] border-l-4 ${
-        expired ? 'border-l-rose-500' : 'border-l-amber-500'
-      } flex flex-col gap-3 shadow-sm`}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <strong className="text-sm font-bold truncate">{res.eventTitle}</strong>
-        <span
-          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-mono text-[11px] font-bold ${
-            expired ? 'bg-[var(--danger-soft)] text-[var(--danger)]' : 'bg-[var(--warning-soft)] text-[var(--warning)]'
-          }`}
-        >
-          <Clock size={11} /> {expired ? 'EXPIRED' : `${mins}:${secs}`}
-        </span>
-      </div>
-      <div className="h-1 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-        <div
-          style={{ width: `${pctLeft}%` }}
-          className={`h-full transition-all duration-1000 ${expired ? 'bg-rose-500' : 'bg-amber-500'}`}
-        />
-      </div>
-      <div className="text-xs text-[var(--text-secondary)]">
-        {res.showtimeLabel ? <>{res.showtimeLabel} · </> : null}
-        Tier: <b className="text-[var(--text-primary)]">{res.ticketType}</b> · Seats:{' '}
-        <b className="font-mono text-[var(--text-primary)]">{res.seatLabels || `${res.quantity}x`}</b> · Total:{' '}
-        <b className="text-[var(--text-primary)]">{formatINR(res.totalPrice)}</b>
-      </div>
-      <button
-        disabled={expired || loading}
-        onClick={() => onCheckout(res.reservationId)}
-        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-rose-500 to-orange-500 text-white hover:opacity-95 disabled:opacity-45 transition cursor-pointer"
-      >
-        <CreditCard size={14} /> Pay &amp; Confirm ({formatINR(res.totalPrice)})
-      </button>
     </div>
   );
 }

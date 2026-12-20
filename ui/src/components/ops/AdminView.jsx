@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Flame, Square, Trash2, Clock, RefreshCw, TrendingUp } from 'lucide-react';
-import { formatINR } from './SeatMapModal';
-import CustomSelect from './CustomSelect';
+import { adminAuthHeaders, formatINR } from '../../lib/api';
+import CustomSelect from '../common/CustomSelect';
 
-export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
+export default function AdminView({ apiBase, catalog, onRefresh, showToast, onUnauthorized }) {
   const queryClient = useQueryClient();
 
   const [totalCalls, setTotalCalls] = useState(10000);
@@ -22,7 +22,13 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
   const burstQuery = useQuery({
     queryKey: ['burstStatus'],
     queryFn: async () => {
-      const res = await fetch(`${apiBase}/api/admin/burst-test/status`);
+      const res = await fetch(`${apiBase}/api/admin/burst-test/status`, {
+        headers: adminAuthHeaders()
+      });
+      if (res.status === 401) {
+        onUnauthorized?.();
+        return null;
+      }
       if (!res.ok) return null;
       const st = await res.json();
       return st && st.burstId ? st : null;
@@ -46,7 +52,7 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
     mutationFn: async () => {
       const res = await fetch(`${apiBase}/api/admin/burst-test`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: adminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           totalCalls: Number(totalCalls),
           concurrency: Number(concurrency),
@@ -55,7 +61,8 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
           useRateLimiter
         })
       });
-      const data = await res.json();
+      if (res.status === 401) onUnauthorized?.();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not start burst test');
       return data;
     },
@@ -67,7 +74,14 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
   });
 
   const stopBurstMutation = useMutation({
-    mutationFn: () => fetch(`${apiBase}/api/admin/burst-test/stop`, { method: 'POST' }).then((r) => r.json()),
+    mutationFn: async () => {
+      const res = await fetch(`${apiBase}/api/admin/burst-test/stop`, {
+        method: 'POST',
+        headers: adminAuthHeaders()
+      });
+      if (res.status === 401) onUnauthorized?.();
+      return res.json();
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['burstStatus'] });
       onRefresh();
@@ -76,7 +90,11 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
 
   const resetMutation = useMutation({
     mutationFn: async () => {
-      const res = await fetch(`${apiBase}/api/admin/reset`, { method: 'POST' });
+      const res = await fetch(`${apiBase}/api/admin/reset`, {
+        method: 'POST',
+        headers: adminAuthHeaders()
+      });
+      if (res.status === 401) onUnauthorized?.();
       if (!res.ok) throw new Error('Database reset failed');
       return res.json();
     },
@@ -88,7 +106,14 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
   });
 
   const sweepMutation = useMutation({
-    mutationFn: () => fetch(`${apiBase}/api/worker/expire-now`, { method: 'POST' }).then((r) => r.json()),
+    mutationFn: async () => {
+      const res = await fetch(`${apiBase}/api/worker/expire-now`, {
+        method: 'POST',
+        headers: adminAuthHeaders()
+      });
+      if (res.status === 401) onUnauthorized?.();
+      return res.json();
+    },
     onSuccess: (data) => {
       showToast(`Swept ${data.expiredCount || 0} expired hold(s).`, 'info');
       onRefresh();
@@ -96,7 +121,14 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
   });
 
   const relayMutation = useMutation({
-    mutationFn: () => fetch(`${apiBase}/api/worker/relay-now`, { method: 'POST' }).then((r) => r.json()),
+    mutationFn: async () => {
+      const res = await fetch(`${apiBase}/api/worker/relay-now`, {
+        method: 'POST',
+        headers: adminAuthHeaders()
+      });
+      if (res.status === 401) onUnauthorized?.();
+      return res.json();
+    },
     onSuccess: (data) => showToast(`Relayed ${data.published || 0} outbox event(s).`, 'success')
   });
 
@@ -104,7 +136,7 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
     mutationFn: async () => {
       const res = await fetch(`${apiBase}/api/admin/pricing`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: adminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           eventId: priceEventId,
           ticketType: priceTier,
@@ -113,7 +145,8 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
           surgeEnabled
         })
       });
-      const data = await res.json();
+      if (res.status === 401) onUnauthorized?.();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Pricing update failed');
       return data;
     },
@@ -346,7 +379,7 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast }) {
         <div className="rounded-2xl p-5 bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm flex flex-col gap-3">
           <h3 className="text-sm font-extrabold">Database &amp; Worker Controls</h3>
           <p className="text-xs text-[var(--text-secondary)]">
-            Manage expired 5-minute holds, flush pending transactional outbox batches, or reset all 10 events &amp; seat maps cleanly.
+            Manage expired 5-minute holds, flush pending transactional outbox batches, or reset all 50 events &amp; seat maps cleanly.
           </p>
           <div className="mt-auto space-y-2.5">
             <button

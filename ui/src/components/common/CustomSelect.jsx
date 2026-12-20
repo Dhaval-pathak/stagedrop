@@ -48,7 +48,7 @@ export default function CustomSelect({
         onClick={() => setOpen((prev) => !prev)}
         className={`${fullWidth ? 'w-full' : ''} flex items-center justify-between gap-2 ${
           compact ? 'px-2.5 py-1.5' : 'px-3 py-2'
-        } rounded-xl text-xs font-semibold bg-[var(--bg-elevated)] text-[var(--text-primary)] border transition outline-none cursor-pointer ${
+        } rounded-xl text-xs font-semibold bg-[var(--bg-elevated)] text-[var(--text-primary)] border transition-all active:scale-[0.98] outline-none cursor-pointer ${
           open
             ? 'border-[var(--accent)] ring-2 ring-rose-500/20'
             : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]'
@@ -74,7 +74,7 @@ export default function CustomSelect({
         <div
           role="listbox"
           aria-label={ariaLabel}
-          className={`absolute ${align === 'right' ? 'right-0' : 'left-0'} mt-1.5 min-w-full w-max max-w-[260px] max-h-64 overflow-y-auto z-50 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5`}
+          className={`animate-dropdown-pop absolute ${align === 'right' ? 'right-0' : 'left-0'} mt-1.5 min-w-full w-max max-w-[260px] max-h-64 overflow-y-auto z-50 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5`}
         >
           {options.map((opt) => {
             const isSelected = String(opt.value) === String(value);

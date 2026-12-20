@@ -39,10 +39,11 @@ The backend is structured as a single Go module (`go.mod`) powering two stateles
 
 | Layer | Package | Responsibility |
 | :--- | :--- | :--- |
-| **HTTP Server & Observability** | `cmd/api`, `internal/httpapi` | Chi v5 router with CORS, `RequestID`, `Recoverer`, atomic Prometheus counters (`GET /metrics`), and 10s graceful `SIGTERM` shutdown. |
+| **HTTP Server & Observability** | `cmd/api`, `internal/httpapi`, `internal/ops` | Chi v5 router with CORS, `RequestID`, `Recoverer`, SSE telemetry stream, `ADMIN_PASSWORD` HMAC auth middleware, atomic `/metrics`, and graceful shutdown. |
+| **Configuration & Logging** | `internal/config`, `internal/logger` | `.env` & environment loader (`ADMIN_PASSWORD`, rate limits, worker intervals) + structured colorful console/JSON `slog` logger. |
 | **Distributed Rate Limiter** | `internal/ratelimit` | Atomic Redis Lua script (`ZREMRANGEBYSCORE` + `ZCARD` + `ZADD` + `PEXPIRE`) capping `POST /api/reserve` (`HTTP 429` + `Retry-After`), with a `sync.Mutex` in-memory fallback if Redis is down. |
-| **ACID Transactional Store** | `internal/store` | `pgxpool` (max 25 conns). Serializes startup DDL across services via `pg_advisory_xact_lock(74829103)`, prevents overselling with `SELECT ... FOR UPDATE` + optimistic `version` check, and calculates prices in integer cents. |
-| **Outbox & Expiration Worker** | `cmd/worker`, `internal/worker` | Polls `outbox_events` every 1s via `SELECT ... FOR UPDATE SKIP LOCKED`, dispatches across a **bounded 8-goroutine channel pool** (`sync.WaitGroup`, `context.Context`), retries with exponential backoff up to `DEAD_LETTER`, and sweeps expired holds every 10s. |
+| **ACID Transactional Store** | `internal/store` | `pgxpool` (max 40 conns). Serializes DDL & 50-event dual-layout (`THEATER` / `STADIUM_CENTER`) seeding via `pg_advisory_xact_lock(74829103)`, prevents overselling with `SELECT ... FOR UPDATE` + optimistic `version`, and computes dynamic demand surge pricing in integer cents. |
+| **Outbox & Expiration Worker** | `cmd/worker`, `internal/worker` | Polls `outbox_events` every 1s via `SELECT ... FOR UPDATE SKIP LOCKED`, dispatches across a **bounded 8-goroutine channel pool** (`sync.WaitGroup`, `context.Context`), retries with exponential backoff up to `DEAD_LETTER`, and sweeps expired 5-minute holds every 10s. |
 
 ### Reserve → Outbox → Checkout → Expiration Lifecycle
 
@@ -149,10 +150,12 @@ erDiagram
     }
 ```
 
-### Key Schema Invariants
-- **Row-Level Isolation (`FOR UPDATE`) + Optimistic Guard:** Locking `ticket_inventory` on `(event_id, ticket_type)` serializes contention for one tier without blocking other tiers or events, while `WHERE version = $version AND remaining_capacity >= $qty` guarantees stock never goes negative.
-- **Deterministic UI Ordering (`event_inventory_view`):** SQL view joins `events` and `ticket_inventory` ordered by `price DESC` so `VIP` always stays above `GENERAL` regardless of heap row updates.
+### Key Schema & UI Architecture Highlights
+- **50 Curated Events & Dual Seat Layouts:** Seeds 50 live events (`ui/public/assets/events/*.jpg`) across 3 showtimes per event supporting both **`THEATER`** row grids and **`STADIUM_CENTER`** circular arena bowls (`STAGE PIT`, `FAN ZONE L/R`, `VIP WEST/EAST`, `VIP CENTER BOWL`, radial `LEVEL 1 A1–A16`, and `LEVEL 2 B1–B24`).
+- **Row-Level Isolation (`FOR UPDATE`) + Optimistic Guard:** Locking `event_seats` and `ticket_inventory` per `(event_id, showtime_id, ticket_type)` serializes contention without blocking other tiers or showtimes, while `WHERE version = $version AND remaining_capacity >= $qty` guarantees stock never goes negative.
+- **Deterministic UI Ordering (`event_inventory_view`):** SQL view joins `events`, `event_showtimes`, and `ticket_inventory` ordered deterministically (`starts_at ASC, event_id ASC, price DESC`).
 - **Non-Blocking Workers (`SKIP LOCKED`):** Both `idx_reservations_status_expires` and `idx_outbox_relay` support `FOR UPDATE SKIP LOCKED`, allowing multiple `worker` replicas to scale horizontally without double-processing.
+- **Password-Authenticated Admin Role:** The profile switcher offers instant switching across the 3 buyer accounts and a password-protected 4th **Admin** account verified against `ADMIN_PASSWORD` (`POST /api/admin/login`), issuing a 24h HMAC-SHA256 Bearer token persisted in `localStorage` with an explicit `Logout Admin` control. All `/api/admin/*` and `/api/worker/*-now` routes enforce `requireAdmin` Bearer verification.
 
 ---
 
@@ -176,8 +179,8 @@ flowchart TB
 
     subgraph NET["🐳 Docker Compose Bridge Network"]
         UI["ui (node:20-alpine) :8501"]:::fe
-        API["api (golang:1.24 → alpine:3.20) :3000"]:::go
-        WRK["worker (golang:1.24 → alpine:3.20)"]:::wrk
+        API["api (golang:1.26 → alpine:3.20) :3000"]:::go
+        WRK["worker (golang:1.26 → alpine:3.20)"]:::wrk
         PG[("postgres (postgres:15-alpine) :5432\nvolume: pgdata + db/init.sql")]:::db
         RD[("redis (redis:6-alpine) :6379\nvolume: redisdata")]:::cache
 
@@ -194,7 +197,7 @@ flowchart TB
     H4 --> RD
 ```
 
-- **Multi-stage Go Dockerfiles ([api/Dockerfile](api/Dockerfile), [worker/Dockerfile](worker/Dockerfile)):** Compile static binaries (`CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w"`) in `golang:1.24-alpine` and copy only the compiled binary + `ca-certificates` + `tzdata` into `alpine:3.20` (~15 MB final runtime image).
+- **Multi-stage Go Dockerfiles ([deploy/api.Dockerfile](deploy/api.Dockerfile), [deploy/worker.Dockerfile](deploy/worker.Dockerfile)):** Compile static binaries (`CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w"`) in `golang:1.26-alpine` and copy only the compiled binary + `ca-certificates` + `tzdata` into `alpine:3.20` (~15 MB final runtime image).
 - **Health-gated startup:** `api` and `worker` wait for `pg_isready` (`postgres`) and `redis-cli ping` (`redis`) before booting.
 
 ---
@@ -203,21 +206,50 @@ flowchart TB
 
 ```text
 ├── cmd/
-│   ├── api/main.go               # Go HTTP server + graceful SIGTERM shutdown
-│   └── worker/main.go            # Go expiration sweeper + outbox relay worker
+│   ├── api/main.go                       # Go HTTP server + graceful SIGTERM shutdown
+│   └── worker/main.go                    # Go expiration sweeper + outbox relay worker
 ├── internal/
-│   ├── config/                   # .env + environment configuration loader
-│   ├── domain/                   # Domain models, DTOs, sentinel errors
-│   ├── httpapi/                  # Chi router, CORS, /metrics, REST handlers + tests
-│   ├── ratelimit/                # Redis Lua sliding-window limiter + mutex fallback + tests
-│   ├── store/                    # pgxpool, advisory-locked schema sync, ACID TXs & outbox
-│   └── worker/                   # Bounded goroutine pool, exponential backoff, DLQ + tests
-├── scripts/loadtest.go           # Concurrent Go load generator verifying zero oversell
-├── db/init.sql                   # PostgreSQL schema, outbox indexes, view, demo seed
-├── ui/                           # React 18 + Vite SPA
-├── api/Dockerfile                # Multi-stage Go build for API
-├── worker/Dockerfile             # Multi-stage Go build for Worker
-└── docker-compose.yml            # Postgres, Redis, Go API, Go Worker, React UI
+│   ├── config/                           # .env & env loader (ADMIN_PASSWORD, DB/Redis/Kafka)
+│   ├── domain/                           # Domain models, seat layouts, DTOs, sentinel errors
+│   ├── httpapi/                          # Chi router, HMAC admin auth, telemetry middleware & tests
+│   ├── logger/                           # Structured colorful CLI & JSON logger
+│   ├── ops/                              # Lock-free atomic SSE telemetry tracker & ring buffer
+│   ├── ratelimit/                        # Redis Lua sliding-window limiter + mutex fallback + tests
+│   ├── store/                            # pgxpool, 50-event seed_catalog.go, ACID TXs & outbox
+│   └── worker/                           # Bounded goroutine pool, exponential backoff, DLQ + tests
+├── deploy/
+│   ├── api.Dockerfile                    # Multi-stage Go 1.26 build for API
+│   └── worker.Dockerfile                 # Multi-stage Go 1.26 build for Worker
+├── scripts/loadtest.go                   # Concurrent Go load generator verifying zero oversell
+├── db/init.sql                           # PostgreSQL schema, showtimes, event_seats, outbox indexes & view
+├── ui/
+│   ├── public/assets/events/*.jpg        # 50 unique local event poster assets
+│   └── src/
+│       ├── main.jsx                      # React + TanStack Query entrypoint
+│       ├── App.jsx                       # Discover catalog pagination (10 mobile / 9 desktop), passes & tabs
+│       ├── index.css                     # Adaptive Dark/Light theme tokens & GPU-composited animations
+│       ├── lib/api.js                    # API base URL, fetchJSON & INR currency formatting
+│       └── components/
+│           ├── common/CustomSelect.jsx   # Accessible themed dropdown (no native <select>)
+│           ├── layout/
+│           │   ├── Navbar.jsx            # Header brand, desktop nav, profile hanger & mobile theme menu
+│           │   └── MobileBottomNav.jsx   # Smoked frosted-glass bottom capsule (Discover/Passes/Search/Metrics)
+│           ├── events/
+│           │   ├── SpotlightCarousel.jsx # Auto + 3D touch-swipe / arrow-navigated hero slider
+│           │   └── EventCard.jsx         # Poster card with demand surge badge & Book trigger
+│           ├── booking/
+│           │   ├── SeatMapModal.jsx      # Multi-showtime seat selector & 5m hold / Pay & Go
+│           │   └── StadiumBowlMap.jsx    # Macro/micro zoomable circular stadium vector blueprint
+│           ├── passes/
+│           │   ├── HoldCard.jsx          # 5-minute countdown reservation card
+│           │   └── PassDetailModal.jsx   # QR boarding-pass confirmation modal
+│           └── ops/
+│               ├── AdminLoginModal.jsx   # ENV password modal unlocking Admin + reloading session
+│               ├── FloatingTelemetry.jsx # Desktop Telemetry FAB & ArchitectureOverview drawer
+│               ├── TelemetryView.jsx     # Live SSE KPIs, sparkline, mobile cockpit & request feed
+│               └── AdminView.jsx         # Password-protected pricing, burst simulator & reset controls
+├── .dockerignore                         # Keeps build context minimal (excludes node_modules, .git, .env)
+└── docker-compose.yml                    # Postgres, Redis, Go API, Go Worker, React UI
 ```
 
 ---
@@ -226,20 +258,22 @@ flowchart TB
 
 | Method | Endpoint | Purpose |
 | :--- | :--- | :--- |
-| `GET` | `/health` | Database connectivity healthcheck |
+| `GET` | `/health` | Database healthcheck |
 | `GET` | `/metrics` | Prometheus-format counters |
-| `GET` | `/api/users` | List demo buyers (`usr_alice`, `usr_bob`, `usr_charlie`) |
-| `GET` | `/api/events` | List active event tiers ordered deterministically (`VIP` first) |
-| `GET` | `/api/events/{eventId}` | Inspect tiers for a specific event |
-| `POST` | `/api/reserve` | Atomically lock & reserve tickets (`201`, `200` replay, `409` sold out, `429` rate limit) |
+| `GET` | `/api/users` | List buyer accounts (`usr_alice`, `usr_bob`, `usr_charlie`) |
+| `GET` | `/api/catalog` | List 50 grouped events with showtime counts, layout type, and lowest live price |
+| `GET` | `/api/events` | List active event showtime tiers ordered deterministically (`VIP` first) |
+| `GET` | `/api/events/{eventId}/seats` | Showtime slots, live dynamic tier prices, and `THEATER` / `STADIUM_CENTER` seat grid |
+| `POST` | `/api/reserve` | Atomically lock & reserve seats/tickets (`201`, `200` replay, `409` sold out, `429` rate limit) |
 | `GET` | `/api/reservations` | List reservations (`?userId=...`) |
 | `GET` | `/api/reservations/{id}` | Fetch single reservation status |
-| `POST` | `/api/checkout/{reservationId}` | Idempotently pay and confirm order (`201`, `200` replay, `410` expired) |
-| `GET` | `/api/orders` | List confirmed orders (`?userId=...`) |
-| `POST` | `/api/worker/expire-now` | Trigger immediate expired-hold sweep |
-| `POST` | `/api/worker/relay-now` | Trigger immediate outbox relay batch |
-| `GET` | `/api/outbox` | Inspect outbox delivery status (`PENDING`, `PUBLISHED`, `DEAD_LETTER`) |
-| `POST` | `/api/admin/reset` | Clear holds/orders/outbox and restore full capacity |
+| `POST` | `/api/checkout/{reservationId}` | Idempotently pay and confirm digital pass (`201`, `200` replay, `410` expired) |
+| `GET` | `/api/orders` | List confirmed digital passes (`?userId=...`) |
+| `GET` | `/api/ops/telemetry`, `/api/ops/stream` | JSON telemetry snapshot & real-time SSE metric stream |
+| `GET` | `/api/outbox`, `/api/ops/outbox` | Inspect transactional outbox queue (`PENDING`, `PUBLISHED`, `DEAD_LETTER`) |
+| `POST` | `/api/admin/login`, `/api/admin/logout`, `GET /api/admin/session` | Validate `ADMIN_PASSWORD` and issue/verify 24h Bearer token |
+| `POST` | `/api/worker/expire-now`, `/api/worker/relay-now` | Immediate expired-hold sweep or outbox relay *(requires Admin Bearer token)* |
+| `POST` | `/api/admin/reset`, `/api/admin/pricing`, `/api/admin/burst-test` | Clear state, tune surge rules, or run burst simulator *(requires Admin Bearer token)* |
 
 ---
 

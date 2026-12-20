@@ -8,15 +8,12 @@ import {
   TrendingUp,
   MapPin,
   Info,
-  Accessibility,
-  Sparkles
+  Accessibility
 } from 'lucide-react';
+import StadiumBowlMap from './StadiumBowlMap';
+import { formatINR } from '../../lib/api';
 
-export function formatINR(val) {
-  const num = parseFloat(val);
-  if (Number.isNaN(num)) return '₹0';
-  return `₹${num.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
-}
+export { formatINR };
 
 export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, onBooked, showToast }) {
   const queryClient = useQueryClient();
@@ -144,35 +141,6 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
     setSelectedIds((prev) => [...prev, seat.id]);
   };
 
-  const pickBestPair = () => {
-    const available = seats.filter((s) => s.status === 'AVAILABLE');
-    const byRow = new Map();
-    for (const s of available) {
-      const key = `${s.ticketType}_${s.rowLabel}`;
-      if (!byRow.has(key)) byRow.set(key, []);
-      byRow.get(key).push(s);
-    }
-    for (const onlyBest of [true, false]) {
-      for (const rowSeats of byRow.values()) {
-        const list = [...rowSeats].sort((a, b) => a.seatNumber - b.seatNumber);
-        for (let i = 0; i < list.length - 1; i++) {
-          const a = list[i];
-          const b = list[i + 1];
-          if (b.seatNumber === a.seatNumber + 1 && (!onlyBest || (a.isBestSeat && b.isBestSeat))) {
-            setSelectedIds([a.id, b.id]);
-            showToast(`Picked prime seats ${a.label}, ${b.label} (${a.ticketType})`, 'info');
-            return;
-          }
-        }
-      }
-    }
-    if (available.length > 0) {
-      setSelectedIds([available[0].id]);
-    } else {
-      showToast('No open seats remain for this showtime', 'error');
-    }
-  };
-
   const tiersOrder = ['VIP', 'GOLD', 'GENERAL'];
   const groupedSections = useMemo(() => {
     return tiersOrder
@@ -215,11 +183,11 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
       role="dialog"
       aria-modal="true"
       aria-labelledby="seatmap-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4"
+      className="animate-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-4xl max-h-[94vh] flex flex-col rounded-2xl overflow-hidden bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)] shadow-2xl"
+        className="animate-modal-pop w-full max-w-4xl max-h-[94vh] flex flex-col rounded-2xl overflow-hidden bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top StageDrop Arena Header */}
@@ -247,16 +215,9 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={pickBestPair}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--warning-soft)] text-[var(--warning)] border border-amber-500/35 hover:opacity-90 transition cursor-pointer"
-            >
-              <Sparkles size={13} /> Pick Best 2
-            </button>
-            <button
-              type="button"
               onClick={onClose}
               aria-label="Close"
-              className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-95 transition cursor-pointer"
             >
               <X size={15} />
             </button>
@@ -332,113 +293,122 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
             </div>
           ) : (
             <>
-              <div className="w-full flex flex-col items-center space-y-4 sm:space-y-5">
-                {groupedSections.map(({ tierName, tierObj, rows }) => (
-                  <div key={tierName} className="w-full space-y-2">
-                    {/* Centered Tier Price Header */}
-                    <div className="flex items-center justify-center gap-2 sm:gap-3">
-                      <span className="h-px flex-1 max-w-[90px] sm:max-w-[140px] bg-[var(--border-subtle)]" />
-                      <div className="inline-flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-extrabold tracking-wide text-[var(--text-secondary)]">
-                        <span>
-                          {tierName}: {formatINR(tierObj.price)}
-                        </span>
-                        {tierObj.surge_pct > 0 && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[var(--warning-soft)] text-[var(--warning)]">
-                            <TrendingUp size={10} /> +{tierObj.surge_pct}%
+              {event?.seatLayout === 'STADIUM_CENTER' ? (
+                <StadiumBowlMap
+                  seats={seats}
+                  tiers={tiers}
+                  selectedIds={selectedIds}
+                  onToggleSeat={toggleSeat}
+                />
+              ) : (
+                <div className="w-full flex flex-col items-center space-y-4 sm:space-y-5">
+                  {groupedSections.map(({ tierName, tierObj, rows }) => (
+                    <div key={tierName} className="w-full space-y-2">
+                      {/* Centered Tier Price Header */}
+                      <div className="flex items-center justify-center gap-2 sm:gap-3">
+                        <span className="h-px flex-1 max-w-[90px] sm:max-w-[140px] bg-[var(--border-subtle)]" />
+                        <div className="inline-flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-extrabold tracking-wide text-[var(--text-secondary)]">
+                          <span>
+                            {tierName}: {formatINR(tierObj.price)}
                           </span>
-                        )}
-                        <span className="text-[10px] font-mono font-medium text-[var(--text-muted)]">
-                          ({tierObj.remaining_capacity} left)
-                        </span>
-                      </div>
-                      <span className="h-px flex-1 max-w-[90px] sm:max-w-[140px] bg-[var(--border-subtle)]" />
-                    </div>
-
-                    {/* Rows */}
-                    <div className="space-y-1 sm:space-y-1.5 flex flex-col items-center">
-                      {rows.map(({ rowLbl, blocks }) => (
-                        <div key={rowLbl} className="flex items-center justify-center gap-1.5 sm:gap-3">
-                          <span className="w-3.5 sm:w-5 text-right text-[10px] sm:text-[11px] font-bold font-mono text-[var(--text-muted)] shrink-0">
-                            {rowLbl}
+                          {tierObj.surge_pct > 0 && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[var(--warning-soft)] text-[var(--warning)]">
+                              <TrendingUp size={10} /> +{tierObj.surge_pct}%
+                            </span>
+                          )}
+                          <span className="text-[10px] font-mono font-medium text-[var(--text-muted)]">
+                            ({tierObj.remaining_capacity} left)
                           </span>
-                          <div className="flex items-center gap-1.5 sm:gap-4">
-                            {blocks.map((block, bIdx) => (
-                              <div key={bIdx} className="flex items-center gap-0.5 sm:gap-1">
-                                {block.map((seat) => {
-                                  const isSel = selectedIds.includes(seat.id);
-                                  const isOccupied = seat.status !== 'AVAILABLE';
-                                  const isBest = seat.isBestSeat && !isOccupied;
-
-                                  let seatCls =
-                                    'border-[var(--border-strong)] bg-transparent text-[var(--text-primary)] hover:border-rose-400 hover:bg-rose-500/10 cursor-pointer';
-                                  if (isOccupied) {
-                                    seatCls =
-                                      'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 text-[var(--text-muted)] opacity-55 cursor-not-allowed';
-                                  } else if (isSel) {
-                                    seatCls =
-                                      'border-rose-300 bg-rose-500 text-white font-extrabold shadow-[0_0_12px_rgba(244,63,94,0.45)] scale-105 cursor-pointer';
-                                  } else if (isBest) {
-                                    seatCls =
-                                      'border-amber-400/80 bg-amber-500/10 text-[var(--text-primary)] shadow-[inset_0_0_9px_rgba(245,158,11,0.38)] hover:border-amber-300 cursor-pointer';
-                                  }
-
-                                  return (
-                                    <button
-                                      key={seat.id}
-                                      type="button"
-                                      disabled={isOccupied}
-                                      onClick={() => toggleSeat(seat)}
-                                      title={`${seat.label} (${seat.ticketType}) · ${seat.status}${seat.isBestSeat ? ' · Prime View' : ''} · ${formatINR(seat.price)}`}
-                                      className={`w-[19px] h-[19px] sm:w-[29px] sm:h-[29px] rounded-[5px] sm:rounded-[7px] border text-[9px] sm:text-[10px] font-semibold flex items-center justify-center transition ${seatCls}`}
-                                    >
-                                      {isOccupied ? (
-                                        <X size={10} strokeWidth={2.5} />
-                                      ) : seat.seatKind === 'ACCESSIBLE' ? (
-                                        <Accessibility size={11} />
-                                      ) : (
-                                        seat.seatNumber
-                                      )}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            ))}
-                          </div>
                         </div>
-                      ))}
+                        <span className="h-px flex-1 max-w-[90px] sm:max-w-[140px] bg-[var(--border-subtle)]" />
+                      </div>
+
+                      {/* Rows */}
+                      <div className="space-y-1 sm:space-y-1.5 flex flex-col items-center">
+                        {rows.map(({ rowLbl, blocks }) => (
+                          <div key={rowLbl} className="flex items-center justify-center gap-1.5 sm:gap-3">
+                            <span className="w-3.5 sm:w-5 text-right text-[10px] sm:text-[11px] font-bold font-mono text-[var(--text-muted)] shrink-0">
+                              {rowLbl}
+                            </span>
+                            <div className="flex items-center gap-1.5 sm:gap-4">
+                              {blocks.map((block, bIdx) => (
+                                <div key={bIdx} className="flex items-center gap-0.5 sm:gap-1">
+                                  {block.map((seat) => {
+                                    const isSel = selectedIds.includes(seat.id);
+                                    const isOccupied = seat.status !== 'AVAILABLE';
+                                    const isBest = seat.isBestSeat && !isOccupied;
+
+                                    let seatCls =
+                                      'border-[var(--border-strong)] bg-transparent text-[var(--text-primary)] hover:border-rose-400 hover:bg-rose-500/10 cursor-pointer';
+                                    if (isOccupied) {
+                                      seatCls =
+                                        'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 text-[var(--text-muted)] opacity-55 cursor-not-allowed';
+                                    } else if (isSel) {
+                                      seatCls =
+                                        'border-rose-300 bg-rose-500 text-white font-extrabold shadow-[0_0_12px_rgba(244,63,94,0.45)] scale-105 cursor-pointer';
+                                    } else if (isBest) {
+                                      seatCls =
+                                        'border-amber-400/80 bg-amber-500/10 text-[var(--text-primary)] shadow-[inset_0_0_9px_rgba(245,158,11,0.38)] hover:border-amber-300 cursor-pointer';
+                                    }
+
+                                    return (
+                                      <button
+                                        key={seat.id}
+                                        type="button"
+                                        disabled={isOccupied}
+                                        onClick={() => toggleSeat(seat)}
+                                        title={`${seat.label} (${seat.ticketType}) · ${seat.status}${seat.isBestSeat ? ' · Prime View' : ''} · ${formatINR(seat.price)}`}
+                                        className={`w-[19px] h-[19px] sm:w-[29px] sm:h-[29px] rounded-[5px] sm:rounded-[7px] border text-[9px] sm:text-[10px] font-semibold flex items-center justify-center transition-all active:scale-90 ${seatCls}`}
+                                      >
+                                        {isOccupied ? (
+                                          <X size={10} strokeWidth={2.5} />
+                                        ) : seat.seatKind === 'ACCESSIBLE' ? (
+                                          <Accessibility size={11} />
+                                        ) : (
+                                          seat.seatNumber
+                                        )}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
+                  ))}
+
+                  {/* Original Coral-Crimson → Sunset → Amber 3D Perspective Stage */}
+                  <div className="pt-3 pb-1 flex flex-col items-center gap-2 w-full">
+                    <svg
+                      viewBox="0 0 420 42"
+                      className="w-full max-w-[300px] sm:max-w-md h-7 sm:h-8 drop-shadow-[0_-4px_14px_rgba(244,63,94,0.35)]"
+                      aria-hidden="true"
+                    >
+                      <defs>
+                        <linearGradient id="stageArcCoral" x1="0" y1="0" x2="1" y2="0">
+                          <stop offset="0%" stopColor="#f43f5e" stopOpacity="0.9" />
+                          <stop offset="50%" stopColor="#f97316" stopOpacity="0.92" />
+                          <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.9" />
+                        </linearGradient>
+                      </defs>
+                      <path
+                        d="M 28 8 Q 210 22 392 8 L 408 32 Q 210 42 12 32 Z"
+                        fill="url(#stageArcCoral)"
+                        stroke="#fb7185"
+                        strokeOpacity="0.7"
+                        strokeWidth="1.2"
+                      />
+                    </svg>
+                    <span className="text-[10px] sm:text-[11px] font-extrabold tracking-[0.22em] text-[var(--warning)] uppercase">
+                      STAGE THIS WAY
+                    </span>
                   </div>
-                ))}
-
-                {/* Original Coral-Crimson → Sunset → Amber 3D Perspective Stage */}
-                <div className="pt-3 pb-1 flex flex-col items-center gap-2 w-full">
-                  <svg
-                    viewBox="0 0 420 42"
-                    className="w-full max-w-[300px] sm:max-w-md h-7 sm:h-8 drop-shadow-[0_-4px_14px_rgba(244,63,94,0.35)]"
-                    aria-hidden="true"
-                  >
-                    <defs>
-                      <linearGradient id="stageArcCoral" x1="0" y1="0" x2="1" y2="0">
-                        <stop offset="0%" stopColor="#f43f5e" stopOpacity="0.9" />
-                        <stop offset="50%" stopColor="#f97316" stopOpacity="0.92" />
-                        <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.9" />
-                      </linearGradient>
-                    </defs>
-                    <path
-                      d="M 28 8 Q 210 22 392 8 L 408 32 Q 210 42 12 32 Z"
-                      fill="url(#stageArcCoral)"
-                      stroke="#fb7185"
-                      strokeOpacity="0.7"
-                      strokeWidth="1.2"
-                    />
-                  </svg>
-                  <span className="text-[10px] sm:text-[11px] font-extrabold tracking-[0.22em] text-[var(--warning)] uppercase">
-                    STAGE THIS WAY
-                  </span>
                 </div>
-              </div>
+              )}
 
-              {/* 4-Item Coral-Amber Legend + Mobile Quick Pick */}
+              {/* 4-Item Coral-Amber Legend */}
               <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-center flex-wrap gap-3.5 sm:gap-7 text-[11px] sm:text-xs font-medium text-[var(--text-secondary)]">
                 <span className="inline-flex items-center gap-1.5 sm:gap-2" title="Center viewing seats with optimal stage sightlines">
                   <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-[5px] sm:rounded-[6px] border border-amber-400/80 bg-amber-500/10 shadow-[inset_0_0_8px_rgba(245,158,11,0.38)]" />
@@ -459,13 +429,6 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
                   <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-[5px] sm:rounded-[6px] border border-rose-300 bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.45)]" />
                   Selected
                 </span>
-                <button
-                  type="button"
-                  onClick={pickBestPair}
-                  className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[var(--warning-soft)] text-[var(--warning)] border border-amber-500/35 cursor-pointer"
-                >
-                  <Sparkles size={12} /> Pick Best 2
-                </button>
               </div>
             </>
           )}
@@ -531,7 +494,7 @@ export default function SeatMapModal({ apiBase, eventId, selectedUser, onClose, 
             </>
           ) : (
             <div className="w-full text-center text-xs text-[var(--text-muted)]">
-              Tap up to 6 open seats or click <b>Pick Best 2</b> to reserve your spots.
+              Tap up to 6 open seats to lock them at live pricing and check out.
             </div>
           )}
         </div>
