@@ -1,0 +1,14 @@
+.git
+.github
+.env
+*.exe
+*.log
+bin/
+dist/
+ui/node_modules
+ui/dist
+api/node_modules
+worker/node_modules
+scripts/
+*.md
+test_all.ps1
