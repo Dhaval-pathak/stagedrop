@@ -1,0 +1,97 @@
+name: Deploy to Heroku
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-heroku-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Go & UI Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Go Vet & Race Tests
+        run: |
+          go vet ./...
+          go test -race -v ./...
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build Production UI
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
+  deploy-heroku:
+    name: Build, Push & Release to Heroku
+    needs: verify
+    if: ${{ vars.HEROKU_DEPLOY_ENABLED != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Heroku Secrets
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+          HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
+        run: |
+          if [ -z "$HEROKU_API_KEY" ] || [ -z "$HEROKU_APP_NAME" ]; then
+            echo "::error::Missing HEROKU_API_KEY or HEROKU_APP_NAME repository secrets."
+            exit 1
+          fi
+
+      - name: Log in to Heroku Container Registry
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+        run: |
+          echo "$HEROKU_API_KEY" | docker login --username=_ --password-stdin registry.heroku.com
+
+      - name: Build & Push Unified Container
+        env:
+          HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
+        run: |
+          IMAGE="registry.heroku.com/${HEROKU_APP_NAME}/web"
+          docker build -f deploy/heroku.Dockerfile -t "$IMAGE" .
+          docker push "$IMAGE"
+          IMAGE_ID="$(docker inspect "$IMAGE" --format='{{.Id}}')"
+          echo "IMAGE_ID=$IMAGE_ID" >> "$GITHUB_ENV"
+
+      - name: Release Container via Heroku Platform API
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+          HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
+        run: |
+          curl -fsS -X PATCH "https://api.heroku.com/apps/${HEROKU_APP_NAME}/formation" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/vnd.heroku+json; version=3.docker-releases" \
+            -H "Authorization: Bearer ${HEROKU_API_KEY}" \
+            -d "{\"updates\":[{\"type\":\"web\",\"docker_image\":\"${IMAGE_ID}\"}]}"
+
+      - name: Post-Deploy Health & Catalog Smoke Check
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+          HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
+        run: |
+          APP_URL="$(curl -fsS \
+            -H "Accept: application/vnd.heroku+json; version=3" \
+            -H "Authorization: Bearer ${HEROKU_API_KEY}" \
+            "https://api.heroku.com/apps/${HEROKU_APP_NAME}" | jq -r '.web_url | rtrimstr("/")')"
+          if [ -z "$APP_URL" ] || [ "$APP_URL" = "null" ]; then
+            APP_URL="https://${HEROKU_APP_NAME}.herokuapp.com"
+          fi
+          curl -fsS --retry 8 --retry-delay 10 --retry-all-errors "${APP_URL}/health"
+          curl -fsS --retry 3 --retry-delay 5 "${APP_URL}/api/events" > /dev/null
+          echo "StageDrop live at ${APP_URL}"

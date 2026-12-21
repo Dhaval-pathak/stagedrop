@@ -219,7 +219,9 @@ flowchart TB
 │   └── worker/                           # Bounded goroutine pool, exponential backoff, DLQ + tests
 ├── deploy/
 │   ├── api.Dockerfile                    # Multi-stage Go 1.26 build for API
+│   ├── heroku.Dockerfile                 # Unified React SPA + Go API + embedded worker image
 │   └── worker.Dockerfile                 # Multi-stage Go 1.26 build for Worker
+├── heroku.yml                            # Heroku Container stack manifest
 ├── scripts/loadtest.go                   # Concurrent Go load generator verifying zero oversell
 ├── db/init.sql                           # PostgreSQL schema, showtimes, event_seats, outbox indexes & view
 ├── ui/
@@ -348,3 +350,23 @@ Flash-Sale Concurrency Benchmark (VIP tier, 100 goroutines)
   Errors     : 0
   p95 / p99  : 257ms / 277ms
 ```
+
+---
+
+## Deploying to Heroku ($13/mo GitHub Student Pack) via GitHub Actions
+
+Run the full production app (React SPA + Go API + embedded Outbox/Expiration Worker) in **1 unified container** inside your **$13/month** Heroku Student Pack credit (`$5` Eco dyno + `$5` Postgres `essential-0` + `$3` Redis `mini` = **$13/mo**).
+
+1. **Provision Heroku App & Add-ons (one-time):**
+   ```powershell
+   heroku create <your-stagedrop-app>
+   heroku stack:set container -a <your-stagedrop-app>
+   heroku addons:create heroku-postgresql:essential-0 -a <your-stagedrop-app>
+   heroku addons:create heroku-redis:mini -a <your-stagedrop-app>
+   heroku config:set ADMIN_PASSWORD="<strong-admin-password>" EMBED_WORKER=true DB_MAX_CONNS=12 DB_MIN_CONNS=2 -a <your-stagedrop-app>
+   heroku ps:scale web=1:eco -a <your-stagedrop-app>
+   ```
+2. **Add GitHub Repository Secrets (`Settings → Secrets and variables → Actions`):**
+   - `HEROKU_API_KEY` — Heroku Account API key
+   - `HEROKU_APP_NAME` — `<your-stagedrop-app>`
+3. **Automatic CI/CD:** Every push/merge to `main` triggers [deploy-heroku.yml](.github/workflows/deploy-heroku.yml) (`go test -race`, `vite build`, builds `deploy/heroku.Dockerfile`, pushes to `registry.heroku.com`, releases `web` via Heroku Platform API, and smoke-checks `/health` + `/api/events`).

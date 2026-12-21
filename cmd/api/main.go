@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,7 +30,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	dbStore, err := connectWithRetry(ctx, cfg.DatabaseURL, log)
+	dbStore, err := connectWithRetry(ctx, cfg, log)
 	if err != nil {
 		log.Error("failed connecting to postgres", "error", err)
 		os.Exit(1)
@@ -40,7 +42,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	rdb := connectRedis(ctx, cfg.RedisURL, log)
+	rdb := connectRedis(ctx, cfg.RedisURL, cfg.RedisTLSInsecure, log)
 	if rdb != nil {
 		defer func() { _ = rdb.Close() }()
 	}
@@ -74,15 +76,30 @@ func main() {
 
 	tracker := ops.NewTracker(brokerStats)
 	relayEngine := worker.NewEngine(dbStore, pub, worker.Options{
-		PoolSize:    cfg.WorkerPoolSize,
-		BatchSize:   cfg.OutboxBatchSize,
-		MaxAttempts: cfg.OutboxMaxAttempts,
-		BaseBackoff: cfg.OutboxBaseBackoff,
-		Logger:      log,
+		PoolSize:        cfg.WorkerPoolSize,
+		BatchSize:       cfg.OutboxBatchSize,
+		MaxAttempts:     cfg.OutboxMaxAttempts,
+		BaseBackoff:     cfg.OutboxBaseBackoff,
+		OutboxPollEvery: cfg.OutboxPollEvery,
+		ExpirePollEvery: cfg.WorkerPollEvery,
+		Logger:          log,
 	})
+
+	var workerWG sync.WaitGroup
+	if cfg.EmbedWorker {
+		workerWG.Add(1)
+		go func() {
+			defer workerWG.Done()
+			log.Info("embedded outbox & expiration worker active inside API process")
+			if err := relayEngine.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				log.Error("embedded worker stopped with error", "error", err)
+			}
+		}()
+	}
 
 	router := httpapi.NewRouterWithOptions(dbStore, limiter, relayEngine, tracker, log, httpapi.RouterOptions{
 		AdminPassword: cfg.AdminPassword,
+		StaticDir:     cfg.StaticDir,
 	})
 	listenAddr := cfg.BindHost + ":" + cfg.APIPort
 	srv := &http.Server{
@@ -99,6 +116,8 @@ func main() {
 		log.Info("StageDrop Go API listening",
 			"addr", listenAddr,
 			"admin_configured", cfg.AdminPassword != "",
+			"embed_worker", cfg.EmbedWorker,
+			"static_dir", cfg.StaticDir,
 			"broker", brokerStats.ActiveBroker,
 			"log_format", cfg.LogFormat,
 		)
@@ -120,12 +139,16 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Error("graceful shutdown failed", "error", err)
 	}
+	workerWG.Wait()
 }
 
-func connectWithRetry(ctx context.Context, dbURL string, log *slog.Logger) (*store.Store, error) {
+func connectWithRetry(ctx context.Context, cfg config.Config, log *slog.Logger) (*store.Store, error) {
 	var lastErr error
 	for attempt := 1; attempt <= 10; attempt++ {
-		s, err := store.New(ctx, dbURL)
+		s, err := store.NewWithOptions(ctx, cfg.DatabaseURL, store.PoolOptions{
+			MaxConns: cfg.DBMaxConns,
+			MinConns: cfg.DBMinConns,
+		})
 		if err == nil {
 			return s, nil
 		}
@@ -140,11 +163,18 @@ func connectWithRetry(ctx context.Context, dbURL string, log *slog.Logger) (*sto
 	return nil, lastErr
 }
 
-func connectRedis(ctx context.Context, redisURL string, log *slog.Logger) *redis.Client {
+func connectRedis(ctx context.Context, redisURL string, tlsInsecure bool, log *slog.Logger) *redis.Client {
 	opts, err := redis.ParseURL(redisURL)
 	if err != nil {
 		log.Warn("invalid redis URL; using in-memory rate limit fallback", "error", err)
 		return nil
+	}
+	if tlsInsecure {
+		if opts.TLSConfig == nil {
+			opts.TLSConfig = &tls.Config{InsecureSkipVerify: true}
+		} else {
+			opts.TLSConfig.InsecureSkipVerify = true
+		}
 	}
 	rdb := redis.NewClient(opts)
 	pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)

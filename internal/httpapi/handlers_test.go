@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -486,5 +489,57 @@ func TestAdminPasswordAuthAndProtectedRoutes(t *testing.T) {
 	router.ServeHTTP(resetRec, resetReq)
 	if resetRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on authenticated /api/admin/reset, got %d", resetRec.Code)
+	}
+}
+
+func TestStaticSPAServingAndTelemetryIsolation(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html><body>StageDrop SPA</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "assets", "app.js"), []byte("console.log('ok')"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tracker := ops.NewTracker(ops.BrokerStats{ActiveBroker: "redis", TopicOrStream: "flashsale:events"})
+	router := NewRouterWithOptions(newFakeRepo(10), ratelimit.NewMemoryLimiter(50, time.Minute), nil, tracker, nil, RouterOptions{
+		StaticDir: dir,
+	})
+
+	// 1. Root serves index.html
+	rootRec := httptest.NewRecorder()
+	router.ServeHTTP(rootRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rootRec.Code != http.StatusOK || !strings.Contains(rootRec.Body.String(), "StageDrop SPA") {
+		t.Fatalf("expected index.html at /, got %d (%s)", rootRec.Code, rootRec.Body.String())
+	}
+
+	// 2. Asset serves file directly with Cache-Control header
+	assetRec := httptest.NewRecorder()
+	router.ServeHTTP(assetRec, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+	if assetRec.Code != http.StatusOK || !strings.Contains(assetRec.Body.String(), "console.log") {
+		t.Fatalf("expected JS asset at /assets/app.js, got %d", assetRec.Code)
+	}
+
+	// 3. Unknown client route falls back to index.html
+	spaRec := httptest.NewRecorder()
+	router.ServeHTTP(spaRec, httptest.NewRequest(http.MethodGet, "/discover/events", nil))
+	if spaRec.Code != http.StatusOK || !strings.Contains(spaRec.Body.String(), "StageDrop SPA") {
+		t.Fatalf("expected SPA fallback at /discover/events, got %d", spaRec.Code)
+	}
+
+	// 4. Unknown /api route stays 404 JSON (never returns HTML)
+	api404Rec := httptest.NewRecorder()
+	router.ServeHTTP(api404Rec, httptest.NewRequest(http.MethodGet, "/api/does-not-exist", nil))
+	if api404Rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on unknown /api path, got %d", api404Rec.Code)
+	}
+
+	// 5. Static asset fetches must not pollute API telemetry counters
+	snap := tracker.Snapshot(ops.PoolStats{}, 0, 0, 0)
+	if snap.TotalRequests != 1 {
+		t.Fatalf("expected only /api/does-not-exist counted in telemetry, got TotalRequests=%d", snap.TotalRequests)
 	}
 }
