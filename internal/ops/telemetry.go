@@ -234,6 +234,78 @@ func (t *Tracker) Snapshot(pool PoolStats, outboxPending, outboxPublished, outbo
 	}
 }
 
+// PersistedState holds durable telemetry counters and bounded samples stored in ops_telemetry_state.
+type PersistedState struct {
+	TotalRequests int64          `json:"totalRequests"`
+	Success2xx    int64          `json:"success2xx"`
+	Conflict409   int64          `json:"conflict409"`
+	Expired410    int64          `json:"expired410"`
+	RateLimit429  int64          `json:"rateLimit429"`
+	Error5xx      int64          `json:"error5xx"`
+	ClientErr4xx  int64          `json:"clientErr4xx"`
+	Seq           int64          `json:"seq"`
+	Latencies     []float64      `json:"latencies,omitempty"`
+	RecentEvents  []RequestEvent `json:"recentEvents,omitempty"`
+}
+
+// ExportState returns a thread-safe snapshot of counters and bounded buffers for PostgreSQL persistence.
+func (t *Tracker) ExportState() PersistedState {
+	t.mu.RLock()
+	ringCopy := make([]RequestEvent, len(t.ring))
+	copy(ringCopy, t.ring)
+	latsCopy := make([]float64, len(t.latencies))
+	copy(latsCopy, t.latencies)
+	t.mu.RUnlock()
+
+	return PersistedState{
+		TotalRequests: t.TotalRequests.Load(),
+		Success2xx:    t.Success2xx.Load(),
+		Conflict409:   t.Conflict409.Load(),
+		Expired410:    t.Expired410.Load(),
+		RateLimit429:  t.RateLimit429.Load(),
+		Error5xx:      t.Error5xx.Load(),
+		ClientErr4xx:  t.ClientErr4xx.Load(),
+		Seq:           t.seq.Load(),
+		Latencies:     latsCopy,
+		RecentEvents:  ringCopy,
+	}
+}
+
+// RestoreState rehydrates counters and bounded buffers after a dyno restart or wake from sleep.
+func (t *Tracker) RestoreState(st PersistedState) {
+	t.TotalRequests.Store(st.TotalRequests)
+	t.Success2xx.Store(st.Success2xx)
+	t.Conflict409.Store(st.Conflict409)
+	t.Expired410.Store(st.Expired410)
+	t.RateLimit429.Store(st.RateLimit429)
+	t.Error5xx.Store(st.Error5xx)
+	t.ClientErr4xx.Store(st.ClientErr4xx)
+
+	seq := st.Seq
+	for _, ev := range st.RecentEvents {
+		if ev.ID > seq {
+			seq = ev.ID
+		}
+	}
+	if st.TotalRequests > seq {
+		seq = st.TotalRequests
+	}
+	t.seq.Store(seq)
+
+	t.mu.Lock()
+	if len(st.RecentEvents) > t.ringCap {
+		t.ring = append([]RequestEvent(nil), st.RecentEvents[len(st.RecentEvents)-t.ringCap:]...)
+	} else {
+		t.ring = append([]RequestEvent(nil), st.RecentEvents...)
+	}
+	if len(st.Latencies) > t.latCap {
+		t.latencies = append([]float64(nil), st.Latencies[len(st.Latencies)-t.latCap:]...)
+	} else {
+		t.latencies = append([]float64(nil), st.Latencies...)
+	}
+	t.mu.Unlock()
+}
+
 func computePercentiles(samples []float64) (p50, p95, p99 float64) {
 	if len(samples) == 0 {
 		return 0, 0, 0

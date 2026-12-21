@@ -302,7 +302,7 @@ export default function App() {
     <div className="min-h-screen">
       {toast && (
         <div
-          className={`fixed bottom-20 sm:bottom-5 right-4 left-4 sm:left-auto z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[var(--bg-surface)] border shadow-2xl text-xs font-semibold ${
+          className={`fixed bottom-20 sm:bottom-auto sm:top-20 right-4 sm:right-6 left-4 sm:left-auto z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[var(--bg-surface)] border shadow-2xl text-xs font-semibold pointer-events-none ${
             toast.type === 'error'
               ? 'border-rose-500/60 text-rose-400'
               : toast.type === 'info'

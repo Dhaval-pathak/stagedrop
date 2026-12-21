@@ -119,6 +119,12 @@ CREATE TABLE IF NOT EXISTS outbox_events (
   published_at TIMESTAMPTZ
 );
 
+CREATE TABLE IF NOT EXISTS ops_telemetry_state (
+  id VARCHAR(32) PRIMARY KEY,
+  state JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_showtimes_event_sort ON event_showtimes (event_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_reservations_status_expires ON reservations (status, expires_at);
 CREATE INDEX IF NOT EXISTS idx_seats_event_status ON event_seats (event_id, showtime_id, status);

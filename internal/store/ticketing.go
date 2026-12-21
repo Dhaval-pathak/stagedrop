@@ -36,6 +36,8 @@ type TicketingRepository interface {
 	UpdatePricing(ctx context.Context, req domain.PricingUpdateRequest) (*domain.EventTier, error)
 	ListOutbox(ctx context.Context, limit int) ([]domain.OutboxEvent, error)
 	OutboxCounts(ctx context.Context) (pending, published, deadLetter int, err error)
+	LoadTelemetryState(ctx context.Context) ([]byte, error)
+	SaveTelemetryState(ctx context.Context, state []byte) error
 }
 
 // ComputeDynamicPrice calculates live surge price clamped within [minPrice, maxPrice].
@@ -1241,6 +1243,31 @@ func (s *Store) AdminReset(ctx context.Context) error {
 	}
 
 	return tx.Commit(ctx)
+}
+
+// LoadTelemetryState fetches the persisted ops_telemetry_state JSON payload if present.
+func (s *Store) LoadTelemetryState(ctx context.Context) ([]byte, error) {
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `SELECT state FROM ops_telemetry_state WHERE id = 'global'`).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return raw, err
+}
+
+// SaveTelemetryState checkpoints serialized ops telemetry state across Eco dyno sleeps and restarts.
+func (s *Store) SaveTelemetryState(ctx context.Context, state []byte) error {
+	if len(state) == 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO ops_telemetry_state (id, state, updated_at)
+		VALUES ('global', $1::jsonb, NOW())
+		ON CONFLICT (id) DO UPDATE
+		SET state = EXCLUDED.state,
+		    updated_at = NOW()
+	`, state)
+	return err
 }
 
 func multiplyMoney(priceStr string, qty int) string {

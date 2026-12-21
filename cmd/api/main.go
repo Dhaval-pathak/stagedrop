@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -69,12 +72,13 @@ func main() {
 		pub = worker.NewRedisStreamPublisher(rdb, cfg.RedisStreamKey)
 		brokerStats = ops.BrokerStats{
 			ActiveBroker:   "redis",
-			BrokersAddress: cfg.RedisURL,
+			BrokersAddress: redactBrokerURL(cfg.RedisURL),
 			TopicOrStream:  cfg.RedisStreamKey,
 		}
 	}
 
 	tracker := ops.NewTracker(brokerStats)
+	restoreTelemetry(ctx, dbStore, tracker, log)
 	relayEngine := worker.NewEngine(dbStore, pub, worker.Options{
 		PoolSize:        cfg.WorkerPoolSize,
 		BatchSize:       cfg.OutboxBatchSize,
@@ -86,6 +90,11 @@ func main() {
 	})
 
 	var workerWG sync.WaitGroup
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		runTelemetryCheckpointer(ctx, dbStore, tracker, log)
+	}()
 	if cfg.EmbedWorker {
 		workerWG.Add(1)
 		go func() {
@@ -140,6 +149,75 @@ func main() {
 		log.Error("graceful shutdown failed", "error", err)
 	}
 	workerWG.Wait()
+	flushTelemetry(shutdownCtx, dbStore, tracker, log)
+}
+
+func redactBrokerURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "redis-managed"
+	}
+	if u.User != nil {
+		return fmt.Sprintf("%s://***@%s", u.Scheme, u.Host)
+	}
+	return u.String()
+}
+
+func restoreTelemetry(ctx context.Context, dbStore *store.Store, tracker *ops.Tracker, log *slog.Logger) {
+	raw, err := dbStore.LoadTelemetryState(ctx)
+	if err != nil {
+		log.Warn("could not load persisted telemetry state", "error", err)
+		return
+	}
+	if len(raw) == 0 {
+		return
+	}
+	var st ops.PersistedState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		log.Warn("could not decode persisted telemetry state", "error", err)
+		return
+	}
+	tracker.RestoreState(st)
+	log.Info("restored telemetry checkpoint from postgres", "total_requests", st.TotalRequests)
+}
+
+func runTelemetryCheckpointer(ctx context.Context, dbStore *store.Store, tracker *ops.Tracker, log *slog.Logger) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	lastTotal := tracker.TotalRequests.Load()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			curTotal := tracker.TotalRequests.Load()
+			if curTotal == lastTotal {
+				continue
+			}
+			saveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			if flushTelemetryErr(saveCtx, dbStore, tracker) == nil {
+				lastTotal = curTotal
+			} else {
+				log.Debug("telemetry checkpoint skipped under load")
+			}
+			cancel()
+		}
+	}
+}
+
+func flushTelemetry(ctx context.Context, dbStore *store.Store, tracker *ops.Tracker, log *slog.Logger) {
+	if err := flushTelemetryErr(ctx, dbStore, tracker); err != nil {
+		log.Warn("failed final telemetry checkpoint", "error", err)
+	}
+}
+
+func flushTelemetryErr(ctx context.Context, dbStore *store.Store, tracker *ops.Tracker) error {
+	raw, err := json.Marshal(tracker.ExportState())
+	if err != nil {
+		return err
+	}
+	return dbStore.SaveTelemetryState(ctx, raw)
 }
 
 func connectWithRetry(ctx context.Context, cfg config.Config, log *slog.Logger) (*store.Store, error) {
