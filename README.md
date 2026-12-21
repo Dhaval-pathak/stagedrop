@@ -1,9 +1,12 @@
 # StageDrop — High-Concurrency Go Flash-Sale Ticketing Engine
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Heroku-430098?style=flat&logo=heroku&logoColor=white)](https://stagedrop-af5bdff6ba41.herokuapp.com/)
 [![Repository](https://img.shields.io/badge/GitHub-Dhaval--pathak%2Fstagedrop-181717?style=flat&logo=github)](https://github.com/Dhaval-pathak/stagedrop)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Row%20Locks-4169E1?style=flat&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![Redis](https://img.shields.io/badge/Redis-Rate%20Limiter-DC382D?style=flat&logo=redis&logoColor=white)](https://redis.io/)
+
+> **Live Demo:** **https://stagedrop-af5bdff6ba41.herokuapp.com/** *(Heroku Eco dyno — initial wake from 30m idle sleep takes ~5–10s)*
 
 **StageDrop** (`github.com/Dhaval-pathak/stagedrop`) is a high-concurrency flash-sale ticketing platform engineered in **Go (Golang)**, **PostgreSQL**, **Redis / Kafka (Redpanda)**, and **React (Vite + Tailwind + TanStack Query)** to guarantee **zero overselling**, **interactive multi-showtime seat maps**, **dynamic surge pricing**, **idempotent checkout**, and **atomic Transactional Outbox delivery** under burst traffic.
 
@@ -369,4 +372,5 @@ Run the full production app (React SPA + Go API + embedded Outbox/Expiration Wor
 2. **Add GitHub Repository Secrets (`Settings → Secrets and variables → Actions`):**
    - `HEROKU_API_KEY` — Heroku Account API key
    - `HEROKU_APP_NAME` — `<your-stagedrop-app>`
-3. **Automatic CI/CD:** Every push/merge to `main` triggers [deploy-heroku.yml](.github/workflows/deploy-heroku.yml) (`go test -race`, `vite build`, builds `deploy/heroku.Dockerfile`, pushes to `registry.heroku.com`, releases `web` via Heroku Platform API, and smoke-checks `/health` + `/api/events`).
+3. **Automatic CI/CD:** Every push/merge to `main` triggers [deploy-heroku.yml](.github/workflows/deploy-heroku.yml) (`go test -race`, `vite build`, builds `deploy/heroku.Dockerfile`, pushes to `registry.heroku.com`, releases `web` via Heroku CLI, and smoke-checks `/health` + `/api/events`).
+4. **Live Production URL:** https://stagedrop-af5bdff6ba41.herokuapp.com/
