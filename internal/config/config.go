@@ -13,10 +13,15 @@ import (
 type Config struct {
 	AdminPassword     string
 	DatabaseURL       string
+	DBMaxConns        int32
+	DBMinConns        int32
 	RedisURL          string
+	RedisTLSInsecure  bool
 	BindHost          string
 	APIPort           string
 	LogFormat         string
+	StaticDir         string
+	EmbedWorker       bool
 	EventBroker       string
 	KafkaBrokers      []string
 	KafkaTopic        string
@@ -56,13 +61,37 @@ func Load() Config {
 		}
 	}
 
+	onHeroku := strings.TrimSpace(os.Getenv("DYNO")) != ""
+	defaultBindHost := "127.0.0.1"
+	if onHeroku || strings.TrimSpace(os.Getenv("PORT")) != "" {
+		defaultBindHost = "0.0.0.0"
+	}
+
+	apiPort := strings.TrimSpace(os.Getenv("PORT"))
+	if apiPort == "" {
+		apiPort = envOr("API_PORT", "3000")
+	}
+
+	defaultMaxConns, defaultMinConns := 40, 4
+	if onHeroku {
+		defaultMaxConns, defaultMinConns = 12, 2
+	}
+
+	redisURL := envOr("REDIS_URL", "redis://localhost:6379")
+	defaultRedisTLSInsecure := strings.HasPrefix(strings.ToLower(strings.TrimSpace(redisURL)), "rediss://")
+
 	return Config{
 		AdminPassword:     strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")),
 		DatabaseURL:       dbURL,
-		RedisURL:          envOr("REDIS_URL", "redis://localhost:6379"),
-		BindHost:          envOr("BIND_HOST", "127.0.0.1"),
-		APIPort:           envOr("API_PORT", "3000"),
+		DBMaxConns:        int32(envInt("DB_MAX_CONNS", defaultMaxConns)),
+		DBMinConns:        int32(envInt("DB_MIN_CONNS", defaultMinConns)),
+		RedisURL:          redisURL,
+		RedisTLSInsecure:  envBool("REDIS_TLS_INSECURE", defaultRedisTLSInsecure),
+		BindHost:          envOr("BIND_HOST", defaultBindHost),
+		APIPort:           apiPort,
 		LogFormat:         envOr("LOG_FORMAT", "pretty"),
+		StaticDir:         strings.TrimSpace(os.Getenv("STATIC_DIR")),
+		EmbedWorker:       envBool("EMBED_WORKER", false),
 		EventBroker:       strings.ToLower(envOr("EVENT_BROKER", "auto")),
 		KafkaBrokers:      kafkaBrokers,
 		KafkaTopic:        envOr("KAFKA_TOPIC", "flashsale.events"),
@@ -121,4 +150,16 @@ func envInt(key string, fallback int) int {
 		return fallback
 	}
 	return parsed
+}
+
+func envBool(key string, fallback bool) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	switch v {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }

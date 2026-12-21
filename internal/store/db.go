@@ -16,14 +16,36 @@ type Store struct {
 	pool *pgxpool.Pool
 }
 
-// New creates a Store backed by a configured pgxpool.Pool.
+// PoolOptions configures PostgreSQL connection pool sizing.
+type PoolOptions struct {
+	MaxConns int32
+	MinConns int32
+}
+
+// New creates a Store backed by a configured pgxpool.Pool with default sizing.
 func New(ctx context.Context, databaseURL string) (*Store, error) {
+	return NewWithOptions(ctx, databaseURL, PoolOptions{})
+}
+
+// NewWithOptions creates a Store backed by a pgxpool.Pool tuned for local or constrained cloud DB plans.
+func NewWithOptions(ctx context.Context, databaseURL string, opts PoolOptions) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
-	cfg.MaxConns = 40
-	cfg.MinConns = 4
+	maxConns := opts.MaxConns
+	if maxConns <= 0 {
+		maxConns = 40
+	}
+	minConns := opts.MinConns
+	if minConns <= 0 {
+		minConns = 4
+	}
+	if minConns > maxConns {
+		minConns = maxConns
+	}
+	cfg.MaxConns = maxConns
+	cfg.MinConns = minConns
 	cfg.MaxConnLifetime = 30 * time.Minute
 	cfg.MaxConnIdleTime = 5 * time.Minute
 

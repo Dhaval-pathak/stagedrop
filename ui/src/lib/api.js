@@ -1,4 +1,6 @@
-export const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:3000';
+const rawBase = import.meta.env.VITE_API_BASE;
+export const API_BASE =
+  rawBase !== undefined ? rawBase : (import.meta.env.DEV ? 'http://localhost:3000' : '');
 
 export const ADMIN_TOKEN_KEY = 'stagedrop_admin_token';
 export const ACTIVE_TAB_KEY = 'stagedrop_active_tab';

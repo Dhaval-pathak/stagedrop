@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -22,7 +23,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	dbStore, err := connectPostgres(ctx, cfg.DatabaseURL, log)
+	dbStore, err := connectPostgres(ctx, cfg, log)
 	if err != nil {
 		log.Error("worker failed connecting to postgres", "error", err)
 		os.Exit(1)
@@ -50,6 +51,13 @@ func main() {
 
 	if !usingKafka {
 		if opts, err := redis.ParseURL(cfg.RedisURL); err == nil {
+			if cfg.RedisTLSInsecure {
+				if opts.TLSConfig == nil {
+					opts.TLSConfig = &tls.Config{InsecureSkipVerify: true}
+				} else {
+					opts.TLSConfig.InsecureSkipVerify = true
+				}
+			}
 			rdb := redis.NewClient(opts)
 			defer func() { _ = rdb.Close() }()
 			pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -79,10 +87,13 @@ func main() {
 	}
 }
 
-func connectPostgres(ctx context.Context, dbURL string, log *slog.Logger) (*store.Store, error) {
+func connectPostgres(ctx context.Context, cfg config.Config, log *slog.Logger) (*store.Store, error) {
 	var lastErr error
 	for attempt := 1; attempt <= 10; attempt++ {
-		s, err := store.New(ctx, dbURL)
+		s, err := store.NewWithOptions(ctx, cfg.DatabaseURL, store.PoolOptions{
+			MaxConns: cfg.DBMaxConns,
+			MinConns: cfg.DBMinConns,
+		})
 		if err == nil {
 			return s, nil
 		}

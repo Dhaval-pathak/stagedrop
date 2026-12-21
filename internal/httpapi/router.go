@@ -6,6 +6,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	urlpath "path"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -27,9 +30,10 @@ type Metrics struct {
 	ExpirationSweeps     atomic.Int64
 }
 
-// RouterOptions configures optional HTTP server settings such as the ENV-backed admin password.
+// RouterOptions configures optional HTTP server settings such as ENV admin auth and static SPA directory.
 type RouterOptions struct {
 	AdminPassword string
+	StaticDir     string
 }
 
 // Server bundles HTTP dependencies for the StageDrop Flash-Sale API.
@@ -117,7 +121,42 @@ func NewRouterWithOptions(repo store.TicketingRepository, limiter ratelimit.Limi
 		r.Get("/ops/stream", s.handleTelemetryStream)
 	})
 
+	if staticDir := strings.TrimSpace(opts.StaticDir); staticDir != "" {
+		if info, err := os.Stat(staticDir); err == nil && info.IsDir() {
+			spa := spaStaticHandler(staticDir)
+			r.NotFound(spa.ServeHTTP)
+		}
+	}
+
 	return r
+}
+
+func spaStaticHandler(staticDir string) http.Handler {
+	cleanRoot := filepath.Clean(staticDir)
+	indexPath := filepath.Join(cleanRoot, "index.html")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "endpoint not found"})
+			return
+		}
+		rel := strings.TrimPrefix(urlpath.Clean("/"+r.URL.Path), "/")
+		if rel != "" && rel != "." {
+			target := filepath.Join(cleanRoot, filepath.FromSlash(rel))
+			if info, err := os.Stat(target); err == nil && !info.IsDir() {
+				if strings.HasPrefix(rel, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=86400")
+				}
+				http.ServeFile(w, r, target)
+				return
+			}
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFile(w, r, indexPath)
+	})
 }
 
 type statusRecorder struct {
@@ -148,6 +187,9 @@ func (s *Server) telemetryMiddleware(next http.Handler) http.Handler {
 		lat := time.Since(start)
 
 		path := r.URL.Path
+		if !strings.HasPrefix(path, "/api/") && path != "/health" && path != "/metrics" {
+			return
+		}
 		if strings.HasPrefix(path, "/api/ops/") || strings.HasPrefix(path, "/api/admin/burst-test/status") {
 			return
 		}
