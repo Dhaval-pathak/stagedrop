@@ -307,6 +307,14 @@ func (f *fakeRepo) ListOutbox(context.Context, int) ([]domain.OutboxEvent, error
 	return f.outbox, nil
 }
 
+func (f *fakeRepo) LoadTelemetryState(context.Context) ([]byte, error) {
+	return nil, nil
+}
+
+func (f *fakeRepo) SaveTelemetryState(context.Context, []byte) error {
+	return nil
+}
+
 func TestHandlers_ConcurrentReservationsNeverOversell(t *testing.T) {
 	repo := newFakeRepo(5)
 	router := NewRouter(repo, ratelimit.NewMemoryLimiter(1000, time.Minute), nil, nil, nil)

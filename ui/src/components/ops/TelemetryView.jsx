@@ -343,8 +343,8 @@ export default function TelemetryView({ apiBase, showToast, isAdmin = false }) {
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
                   <span className="font-mono">{new Date(ev.timestamp).toLocaleTimeString()} · {ev.source}</span>
-                  <span className={ev.error ? 'text-[var(--danger)] font-semibold truncate' : 'truncate'}>
-                    {ev.error || 'OK'}
+                  <span className={ev.errorMsg || ev.error ? 'text-[var(--danger)] font-semibold truncate' : 'truncate'}>
+                    {ev.errorMsg || ev.error || 'OK'}
                   </span>
                 </div>
               </div>
@@ -392,8 +392,8 @@ export default function TelemetryView({ apiBase, showToast, isAdmin = false }) {
                       </span>
                     </td>
                     <td className="py-2 px-1.5 font-mono text-[var(--info)]">{ev.latencyMs.toFixed(2)}ms</td>
-                    <td className={`py-2 px-1.5 ${ev.error ? 'text-[var(--danger)]' : 'text-[var(--text-muted)]'}`}>
-                      {ev.error || 'OK'}
+                    <td className={`py-2 px-1.5 ${ev.errorMsg || ev.error ? 'text-[var(--danger)]' : 'text-[var(--text-muted)]'}`}>
+                      {ev.errorMsg || ev.error || 'OK'}
                     </td>
                   </tr>
                 ))

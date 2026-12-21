@@ -68,7 +68,6 @@ export default function AdminView({ apiBase, catalog, onRefresh, showToast, onUn
     },
     onSuccess: (data) => {
       queryClient.setQueryData(['burstStatus'], data);
-      showToast(`Started ${Number(totalCalls).toLocaleString('en-IN')}-call Go burst!`, 'success');
     },
     onError: (err) => showToast(err.message, 'error')
   });
