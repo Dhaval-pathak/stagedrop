@@ -64,7 +64,13 @@ jobs:
           HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
         run: |
           IMAGE="registry.heroku.com/${HEROKU_APP_NAME}/web"
-          docker build -f deploy/heroku.Dockerfile -t "$IMAGE" .
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=false \
+            --sbom=false \
+            --load \
+            -f deploy/heroku.Dockerfile \
+            -t "$IMAGE" .
           docker push "$IMAGE"
           IMAGE_ID="$(docker inspect "$IMAGE" --format='{{.Id}}')"
           echo "IMAGE_ID=$IMAGE_ID" >> "$GITHUB_ENV"
